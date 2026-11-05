@@ -11,6 +11,7 @@ const {
   WORK_UNITS, DEFAULT_WORKS, CURRENCY, parsePrice, fmtMoney, priceInput, workEntry, lineSum, worksTotal,
   filterWorks, mergeWorkLists, buildClientText, buildPriceListText,
   PIN_LEN, pinLockedOnStart, pinLockedOnReturn, pinFail, pinWait, makePinRecord, checkPin,
+  isBirthday,
 } = SantehCore;
 
 const fuse = new Fuse(PARTS.map(x => Object.assign({}, x, { sizesText: x.sizes.join(' '), groupName: GROUP_NAME[x.group] })), {
@@ -573,11 +574,255 @@ function loadWorks() {
   return DEFAULT_WORKS.map(x => Object.assign({}, x));
 }
 
+/* ---------- Поздравление с днем рождения: салют и конфетти поверх приложения ---------- */
+const BDAY_MS = 10000; // сколько длится поздравление (затухание — в styles.css)
+const BDAY_TEXTS = ['С днем рождения!', 'С юбилеем!'];
+const BDAY_SWAP_MS = 3800; // вторая надпись — через 3 сек после того, как встала первая
+const BDAY_COLORS = ['#ff5a5f', '#ffb400', '#ffe066', '#4cd964', '#2ec5ff', '#b36bff', '#ff7ac6'];
+const BDAY_GOLD = ['#ffd24a', '#ffb400', '#ff8a00', '#fff3c4', '#ff4fa3'];
+// Залпы ракет: [мс от начала, сколько ракет]; последний — финальный
+const BDAY_VOLLEYS = [[200, 2], [900, 1], [1500, 3], [2300, 2], [2900, 1], [3500, 3], [4300, 2], [5000, 3], [5800, 2], [6500, 5]];
+// Мощные взрывы со вспышкой, ударной волной и тряской, мс от начала; первые два — когда встает надпись
+const BDAY_MEGA = [800, 4200, 5600, 6900];
+// Хоровод из сантехдеталей. Каждая рисуется в квадрате 64×64
+const PART_BRASS = '#e3ac45', PART_BRASS_D = '#b07d22', PART_CHROME = '#cfd8de', PART_CHROME_D = '#7f8f99', PART_WHITE = '#f3f5f7', PART_LINE = '#5d6d77';
+const partBox = (g, x, y, w, h, r) => {
+  g.beginPath(); g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+};
+const paint = (g, fill, stroke = PART_LINE) => { g.fillStyle = fill; g.fill(); g.strokeStyle = stroke; g.stroke(); };
+// Труба-линия с обводкой: сначала темная толще, поверх светлая
+const pipe = (g, w, color, edge = PART_LINE) => { g.lineWidth = w + 3; g.strokeStyle = edge; g.stroke(); g.lineWidth = w; g.strokeStyle = color; g.stroke(); g.lineWidth = 2; };
+const BDAY_PARTS = [
+  // Кран шаровой с красной ручкой-бабочкой
+  g => {
+    partBox(g, 8, 30, 48, 16, 4); paint(g, PART_BRASS);
+    partBox(g, 4, 28, 9, 20, 2); paint(g, PART_BRASS_D); partBox(g, 51, 28, 9, 20, 2); paint(g, PART_BRASS_D);
+    partBox(g, 27, 20, 10, 12, 2); paint(g, PART_BRASS_D);
+    g.beginPath(); g.ellipse(21, 16, 11, 6, -.15, 0, 7); paint(g, '#e53935', '#9b1c1a');
+    g.beginPath(); g.ellipse(43, 16, 11, 6, .15, 0, 7); paint(g, '#e53935', '#9b1c1a');
+    g.beginPath(); g.arc(32, 17, 4, 0, 7); paint(g, '#9b1c1a');
+  },
+  // Смеситель для кухни с высоким изливом
+  g => {
+    g.beginPath(); g.moveTo(30, 34); g.bezierCurveTo(30, 4, 56, 2, 56, 22); pipe(g, 6, PART_CHROME);
+    partBox(g, 24, 30, 14, 24, 4); paint(g, PART_CHROME);
+    partBox(g, 16, 52, 30, 7, 3); paint(g, PART_CHROME_D);
+    g.beginPath(); g.moveTo(38, 34); g.lineTo(50, 28); pipe(g, 3, PART_CHROME);
+    g.beginPath(); g.arc(56, 30, 3, 0, 7); g.fillStyle = '#4fb2d8'; g.fill();
+  },
+  // Полотенцесушитель-«лесенка»
+  g => {
+    for (const y of [14, 24, 34, 44, 54]) { g.beginPath(); g.moveTo(16, y); g.lineTo(48, y); pipe(g, 4, PART_CHROME); }
+    for (const x of [16, 48]) { g.beginPath(); g.moveTo(x, 6); g.lineTo(x, 58); pipe(g, 6, PART_CHROME); }
+  },
+  // Раковина со смесителем
+  g => {
+    g.beginPath(); g.moveTo(6, 30); g.lineTo(58, 30); g.quadraticCurveTo(56, 54, 32, 54); g.quadraticCurveTo(8, 54, 6, 30); paint(g, PART_WHITE, '#8a9aa4');
+    partBox(g, 4, 26, 56, 7, 3); paint(g, PART_WHITE, '#8a9aa4');
+    partBox(g, 29, 14, 6, 12, 2); paint(g, PART_CHROME);
+    g.beginPath(); g.moveTo(32, 16); g.lineTo(42, 16); pipe(g, 3, PART_CHROME);
+  },
+  // Сифон: изогнутое колено с гайками
+  g => {
+    g.beginPath(); g.moveTo(18, 6); g.lineTo(18, 38); g.arc(32, 38, 14, Math.PI, 0, true); g.lineTo(46, 28); g.lineTo(58, 28); pipe(g, 9, PART_WHITE, '#7d8d97');
+    partBox(g, 11, 18, 14, 7, 2); paint(g, PART_CHROME); partBox(g, 48, 21, 7, 14, 2); paint(g, PART_CHROME);
+  },
+  // Тройник
+  g => {
+    partBox(g, 24, 30, 16, 28, 3); paint(g, PART_BRASS);
+    partBox(g, 6, 18, 52, 16, 3); paint(g, PART_BRASS);
+    partBox(g, 4, 16, 8, 20, 2); paint(g, PART_BRASS_D); partBox(g, 52, 16, 8, 20, 2); paint(g, PART_BRASS_D); partBox(g, 22, 52, 20, 8, 2); paint(g, PART_BRASS_D);
+  },
+  // Угольник 90°
+  g => {
+    g.beginPath(); g.moveTo(12, 8); g.lineTo(28, 8); g.lineTo(28, 30); g.lineTo(56, 30); g.lineTo(56, 46); g.lineTo(12, 46); g.closePath(); paint(g, PART_BRASS);
+    partBox(g, 10, 5, 20, 8, 2); paint(g, PART_BRASS_D); partBox(g, 52, 28, 8, 20, 2); paint(g, PART_BRASS_D);
+  },
+  // Сгон-американка: резьба по краям, шестигранная гайка посередине
+  g => {
+    partBox(g, 4, 25, 18, 14, 2); paint(g, PART_BRASS); partBox(g, 42, 25, 18, 14, 2); paint(g, PART_BRASS);
+    g.strokeStyle = PART_BRASS_D;
+    for (let x = 7; x < 21; x += 4) { g.beginPath(); g.moveTo(x, 26); g.lineTo(x + 2, 38); g.stroke(); }
+    g.beginPath();
+    for (let i = 0; i < 6; i++) g.lineTo(32 + 15 * Math.cos(i * Math.PI / 3), 32 + 15 * Math.sin(i * Math.PI / 3));
+    g.closePath(); paint(g, PART_BRASS_D);
+    g.beginPath(); g.arc(32, 32, 6, 0, 7); paint(g, PART_BRASS);
+  },
+  // Разводной ключ, наискосок
+  g => {
+    g.save(); g.translate(32, 32); g.rotate(-Math.PI / 4);
+    partBox(g, -5, -4, 10, 34, 5); paint(g, PART_CHROME);
+    g.beginPath(); g.arc(0, 24, 2.5, 0, 7); g.fillStyle = PART_LINE; g.fill();
+    partBox(g, -12, -24, 24, 22, 5); paint(g, PART_CHROME);
+    // Зев: вырезаем прорезь и обводим ее края
+    g.globalCompositeOperation = 'destination-out'; partBox(g, -4.5, -27, 9, 14, 1); g.fill(); g.globalCompositeOperation = 'source-over';
+    g.beginPath(); g.moveTo(-4.5, -24); g.lineTo(-4.5, -13); g.lineTo(4.5, -13); g.lineTo(4.5, -24); g.strokeStyle = PART_LINE; g.stroke();
+    partBox(g, -7, -9, 14, 5, 2); paint(g, PART_BRASS);
+    g.restore();
+  },
+  // Счетчик воды: синий корпус с циферблатом на трубе
+  g => {
+    partBox(g, 3, 38, 58, 10, 3); paint(g, PART_BRASS);
+    partBox(g, 1, 36, 7, 14, 2); paint(g, PART_BRASS_D); partBox(g, 56, 36, 7, 14, 2); paint(g, PART_BRASS_D);
+    g.beginPath(); g.arc(32, 30, 18, 0, 7); paint(g, '#2e7dd7', '#174f8f');
+    g.beginPath(); g.arc(32, 30, 12, 0, 7); paint(g, PART_WHITE, '#174f8f');
+    partBox(g, 25, 23, 14, 5, 1); g.fillStyle = '#13222c'; g.fill();
+    g.beginPath(); g.moveTo(32, 32); g.lineTo(39, 36); g.strokeStyle = '#e53935'; g.stroke();
+  },
+];
+// Для проверки в любой день — адрес с ?salut
+const showBirthday = () => isBirthday(new Date()) || /[?&]salut(=|&|$)/.test(location.search);
+function Birthday({ onDone }) {
+  const ref = useRef(null), stageRef = useRef(null);
+  const [phase, setPhase] = useState(0); // номер надписи в BDAY_TEXTS
+  useEffect(() => {
+    const done = setTimeout(onDone, BDAY_MS), swap = setTimeout(() => setPhase(1), BDAY_SWAP_MS);
+    // «Уменьшить движение» — только надписи, без салюта
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return () => { clearTimeout(done); clearTimeout(swap); };
+    const cv = ref.current, ctx = cv.getContext('2d');
+    // Четкость не выше двойной: на больших экранах иначе тяжело недорогим телефонам
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let w, h, k;
+    const fit = () => { w = innerWidth; h = innerHeight; k = Math.min(w, h) / 400; cv.width = w * dpr; cv.height = h * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); };
+    fit();
+    addEventListener('resize', fit);
+    const rnd = (a, b) => a + Math.random() * (b - a);
+    const pick = a => a[Math.floor(Math.random() * a.length)];
+    // Детали хоровода рисуются один раз в маленькие холсты, в кадре их только переносят
+    const S = 52 * k, sprites = BDAY_PARTS.map(draw => {
+      const c = document.createElement('canvas'), g = c.getContext('2d');
+      c.width = c.height = Math.ceil(S * dpr);
+      g.scale(c.width / 64, c.width / 64); g.lineWidth = 2; g.lineJoin = 'round'; g.lineCap = 'round';
+      draw(g);
+      return c;
+    });
+    const rockets = [], sparks = [], confetti = [], flashes = [], rings = [];
+    const addConfetti = y => confetti.push({ x: rnd(0, w), y, vx: rnd(-.03, .03) * k, vy: rnd(.08, .16) * k,
+      a: rnd(0, 6.3), va: rnd(-.006, .006), flip: rnd(0, 6.3), vf: rnd(.004, .012), sw: rnd(0, 6.3),
+      cw: rnd(6, 10), ch: rnd(3, 6), c: pick(BDAY_COLORS) });
+    for (let i = 0; i < 60; i++) addConfetti(rnd(-h * .4, -10));
+    // big — размер взрыва: 1 обычный, 2 мощный (вдвое больше искр и шире разлет)
+    const explode = (r, big = 1) => {
+      const n = Math.round(80 * big), c2 = pick(BDAY_COLORS);
+      for (let i = 0; i < n; i++) {
+        const ang = i / n * Math.PI * 2 + rnd(-.05, .05), sp = rnd(.13, .4) * k * big;
+        sparks.push({ x: r.x, y: r.y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, life: rnd(1300, 2000) * (big > 1.5 ? 1.15 : 1), age: 0, c: Math.random() < .3 ? c2 : r.c });
+      }
+    };
+    const t0 = performance.now();
+    let last = t0, next = 0, toConfetti = 0, raf = 0, nextPop = 300, nextMega = 0, shake = 0;
+    const frame = now => {
+      const dt = Math.min(now - last, 50), t = now - t0;
+      last = now;
+      // Ракеты одного залпа — по разным частям экрана и с небольшим разбросом по времени
+      while (next < BDAY_VOLLEYS.length && t >= BDAY_VOLLEYS[next][0]) {
+        const cnt = BDAY_VOLLEYS[next][1];
+        for (let j = 0; j < cnt; j++) rockets.push({ x: (.1 + .8 * (j + rnd(.15, .85)) / cnt) * w, y: h, y0: h, ty: rnd(.1, .45) * h, t: -rnd(0, 180), c: pick(BDAY_COLORS) });
+        next++;
+      }
+      // Взрывы повсюду: без ракет, в случайных местах экрана
+      while (t >= nextPop && nextPop < 7200) {
+        explode({ x: rnd(.08, .92) * w, y: rnd(.06, .65) * h, c: pick(BDAY_COLORS) }, rnd(.8, 1.2));
+        nextPop += rnd(200, 360);
+      }
+      while (nextMega < BDAY_MEGA.length && t >= BDAY_MEGA[nextMega]) {
+        const x = rnd(.3, .7) * w, y = rnd(.25, .55) * h;
+        explode({ x, y, c: pick(BDAY_GOLD) }, 2);
+        flashes.push({ x, y, age: 0 }); rings.push({ x, y, age: 0 });
+        shake = 16 * k; nextMega++;
+      }
+      if (t < 7000) for (toConfetti += dt / 45; toConfetti >= 1; toConfetti--) addConfetti(-10);
+      ctx.clearRect(0, 0, w, h);
+      ctx.lineCap = 'round';
+      // Вспышка мощного взрыва: светлеет весь экран, в центре взрыва — яркий шар
+      for (let i = flashes.length - 1; i >= 0; i--) {
+        const f = flashes[i];
+        f.age += dt;
+        if (f.age > 400) { flashes.splice(i, 1); continue; }
+        const q = 1 - f.age / 400, R2 = 300 * k, gf = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, R2);
+        gf.addColorStop(0, 'rgba(255, 250, 230, 1)'); gf.addColorStop(.4, 'rgba(255, 200, 90, .5)'); gf.addColorStop(1, 'rgba(255, 160, 40, 0)');
+        ctx.globalAlpha = .3 * q; ctx.fillStyle = '#fff8e6'; ctx.fillRect(0, 0, w, h);
+        ctx.globalAlpha = q; ctx.fillStyle = gf; ctx.fillRect(f.x - R2, f.y - R2, R2 * 2, R2 * 2);
+      }
+      // Ударная волна — расходящееся кольцо
+      ctx.strokeStyle = '#fff3c4';
+      for (let i = rings.length - 1; i >= 0; i--) {
+        const r = rings[i];
+        r.age += dt;
+        if (r.age > 800) { rings.splice(i, 1); continue; }
+        const p = r.age / 800;
+        ctx.globalAlpha = 1 - p; ctx.lineWidth = 8 * (1 - p) + 1;
+        ctx.beginPath(); ctx.arc(r.x, r.y, 360 * k * (1 - (1 - p) * (1 - p)), 0, Math.PI * 2); ctx.stroke();
+      }
+      // Тряска: салют и надпись дрожат и успокаиваются, затемнение остается на месте
+      shake *= Math.pow(.88, dt / 16);
+      stageRef.current.style.transform = shake > .5 ? `translate(${rnd(-shake, shake)}px, ${rnd(-shake, shake)}px)` : '';
+      // Ракета взлетает снизу с замедлением и взрывается в верхней части экрана
+      ctx.globalAlpha = 1; ctx.strokeStyle = '#fff3c4'; ctx.lineWidth = 2.5;
+      for (let i = rockets.length - 1; i >= 0; i--) {
+        const r = rockets[i];
+        r.t += dt;
+        const p = Math.min(Math.max(r.t, 0) / 750, 1);
+        r.y = r.y0 + (r.ty - r.y0) * (1 - (1 - p) * (1 - p));
+        ctx.beginPath(); ctx.moveTo(r.x, r.y + 18 * (1 - p)); ctx.lineTo(r.x, r.y); ctx.stroke();
+        if (p >= 1) { explode(r); rockets.splice(i, 1); }
+      }
+      // Искры: разлетаются, тормозят, падают и гаснут
+      const drag = Math.pow(.985, dt / 16), g = .00016 * k;
+      ctx.lineWidth = 2;
+      for (let i = sparks.length - 1; i >= 0; i--) {
+        const s = sparks[i];
+        s.age += dt;
+        if (s.age >= s.life) { sparks.splice(i, 1); continue; }
+        s.vx *= drag; s.vy = s.vy * drag + g * dt;
+        s.x += s.vx * dt; s.y += s.vy * dt;
+        ctx.globalAlpha = 1 - s.age / s.life; ctx.strokeStyle = s.c;
+        // Луч тянется за искрой: чем быстрее летит, тем длиннее
+        ctx.beginPath(); ctx.moveTo(s.x - s.vx * 80, s.y - s.vy * 80); ctx.lineTo(s.x, s.y); ctx.stroke();
+      }
+      // Конфетти: падают, покачиваются и переворачиваются
+      ctx.globalAlpha = 1;
+      for (let i = confetti.length - 1; i >= 0; i--) {
+        const c = confetti[i];
+        c.sw += dt * .003; c.a += c.va * dt; c.flip += c.vf * dt;
+        c.x += (c.vx + Math.sin(c.sw) * .03 * k) * dt; c.y += c.vy * dt;
+        if (c.y > h + 20) { confetti.splice(i, 1); continue; }
+        ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.a); ctx.scale(1, Math.cos(c.flip));
+        ctx.fillStyle = c.c; ctx.fillRect(-c.cw / 2, -c.ch / 2, c.cw, c.ch); ctx.restore();
+      }
+      // Хоровод: детали идут по овалу во весь экран (оборот за 8 сек), подпрыгивают и покачиваются
+      const rx = w / 2 - S * .6, ry = h / 2 - S * .65, turn = t / 8000 * Math.PI * 2;
+      ctx.globalAlpha = Math.min(1, Math.max(0, (t - 300) / 600));
+      sprites.forEach((sp, i) => {
+        const a = turn + i / sprites.length * Math.PI * 2;
+        const x = w / 2 + rx * Math.cos(a), y = h / 2 + ry * Math.sin(a) - Math.abs(Math.sin(t * .009 + i * 1.7)) * 8 * k;
+        ctx.save(); ctx.translate(x, y); ctx.rotate(Math.sin(t * .006 + i) * .22);
+        ctx.drawImage(sp, -S / 2, -S / 2, S, S); ctx.restore();
+      });
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => { clearTimeout(done); clearTimeout(swap); cancelAnimationFrame(raf); removeEventListener('resize', fit); };
+  }, []);
+  // Тап в любом месте закрывает поздравление. key: новая надпись — новый элемент, ее появление проигрывается заново
+  return html`<div class="bday" role="dialog" aria-label="Поздравление" onClick=${onDone}>
+    <div class="bday-stage" ref=${stageRef}>
+      <div class="bday-rays" aria-hidden="true"></div>
+      <canvas ref=${ref} aria-hidden="true"></canvas>
+      <p class=${'bday-text' + (phase ? ' next' : '')} key=${phase}>${BDAY_TEXTS[phase]}</p>
+    </div>
+  </div>`;
+}
+
 /* ---------- Приложение ---------- */
 function App() {
   const [jobs, setJobs] = useState(() => loadJobs() || [exampleJob()]);
   const [currentId, setCurrentId] = useState(lsGet('santeh.current'));
   const [tab, setTab] = useState(() => { const t = lsGet('santeh.tab'); return t === 'list' || t === 'works' ? t : 'catalog'; });
+  // Поздравление — один раз за запуск; при пин-коде появится после ввода пина
+  const [bday, setBday] = useState(showBirthday);
   // Смена вкладки с анимацией (View Transitions); без поддержки или при «уменьшить движение» — сразу.
   // tabRef — вкладка, на которую уже переключаемся: состояние обновится только в следующем кадре
   const tabRef = useRef(tab);
@@ -841,6 +1086,7 @@ function App() {
       <button type="button" className="tab" data-tab="list" aria-current=${tab === 'list' ? 'page' : undefined} onClick=${() => changeTab('list')}>${tab === 'list' ? html`<span class="ind"></span>` : null}<${IconList} />Список
         ${listCount ? html`<span class="cnt">${listCount}</span>` : null}</button>
     </div></nav>` : null}
+    ${bday ? html`<${Birthday} onDone=${() => setBday(false)} />` : null}
 
     ${sheet && sheet.type === 'qty' && job ? html`<${QtySheet} key=${sheet.part.id + (sheet.size || '')} part=${sheet.part} job=${job} lockedSize=${sheet.size} readOnly=${false}
       onClose=${() => setSheet(null)}
