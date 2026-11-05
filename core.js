@@ -434,6 +434,13 @@ async function checkPin(pin, record) {
   return (await hashPin(pin, record.salt)) === record.hash;
 }
 
+/* ---------- День рождения главного пользователя: поздравление при запуске ---------- */
+const BIRTHDAY = { month: 11, day: 9 }; // 9 ноября, каждый год
+// Весь день по часам телефона
+function isBirthday(date) {
+  return date.getMonth() + 1 === BIRTHDAY.month && date.getDate() === BIRTHDAY.day;
+}
+
 /* ---------- Текст для мессенджера ---------- */
 function buildText(job, date) {
   const lines = ['Объект: ' + job.name];
@@ -457,6 +464,7 @@ return {
   filterWorks, mergeWorkLists, buildClientText, buildPriceListText,
   PIN_LEN, PIN_LOCK_AFTER, PIN_MAX_TRIES, PIN_PAUSE, isPin, pinLockedOnStart, pinLockedOnReturn, pinFail, pinWait,
   hashPin, makePinRecord, checkPin,
+  BIRTHDAY, isBirthday,
   normalizeItems, normalizeJob, backupJobs, mergeJobs, buildText,
 };
 });
