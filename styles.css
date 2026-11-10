@@ -217,15 +217,12 @@ a.btn { text-decoration: none; color: var(--fg); }
 .bday-rays { position: absolute; left: 50%; top: 50%; width: 160vmax; height: 160vmax; margin: -80vmax 0 0 -80vmax; background: repeating-conic-gradient(rgba(255, 214, 102, .32) 0deg 5.6deg, transparent 5.6deg 22.5deg); -webkit-mask-image: radial-gradient(closest-side, #000, transparent); mask-image: radial-gradient(closest-side, #000, transparent); animation: fade .8s ease-out both, bday-spin 25s linear infinite; will-change: transform; }
 @keyframes bday-spin { to { transform: rotate(360deg); } }
 /* will-change: надпись на отдельном слое видеокарты — иначе размытое свечение перерисовывается в каждом кадре (S22: 40 кадров вместо 60) */
-/* Надпись — белая с золотым свечением, падает с размаха и пульсирует. Вторая (.next) — сразу и с меньшего размера:
-   с 3,2 телефон заново рисует огромный слой со свечением и салют замирает на 0,1 сек (S22) */
-.bday-text { position: relative; margin: 0; color: #fff; font-size: clamp(34px, 11vw, 64px); font-weight: 700; line-height: 1.15; text-align: center; text-shadow: 0 0 18px rgba(255, 200, 80, .95), 0 0 42px rgba(255, 170, 40, .55), 0 2px 8px rgba(0, 0, 0, .6); will-change: transform; animation: bday-slam .55s cubic-bezier(.3, .7, .4, 1) .25s both, bday-beat 1.6s ease-in-out 1.2s 2; }
-.bday-text.next { animation: bday-slam-next .55s cubic-bezier(.3, .7, .4, 1) both, bday-beat 1.6s ease-in-out 1s 4; }
-@keyframes bday-slam-next { from { opacity: 0; transform: scale(2); } 70% { opacity: 1; transform: scale(.94); } }
+/* Надпись — белая с золотым свечением, падает с размаха и пульсирует до конца поздравления */
+.bday-text { position: relative; margin: 0; color: #fff; font-size: clamp(34px, 11vw, 64px); font-weight: 700; line-height: 1.15; text-align: center; text-shadow: 0 0 18px rgba(255, 200, 80, .95), 0 0 42px rgba(255, 170, 40, .55), 0 2px 8px rgba(0, 0, 0, .6); will-change: transform; animation: bday-slam .55s cubic-bezier(.3, .7, .4, 1) .25s both, bday-beat 1.6s ease-in-out 1.2s 5; }
 @keyframes bday-out { to { opacity: 0; } }
 @keyframes bday-slam { from { opacity: 0; transform: scale(3.2); } 70% { opacity: 1; transform: scale(.92); } }
 @keyframes bday-beat { 50% { transform: scale(1.06); } }
-@media (prefers-reduced-motion: reduce) { .bday-text, .bday-text.next { animation: fade .6s ease-out both; } .bday-rays { display: none; } }
+@media (prefers-reduced-motion: reduce) { .bday-text { animation: fade .6s ease-out both; } .bday-rays { display: none; } }
 
 /* Базовый сброс для отдельного приложения */
 :root { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
