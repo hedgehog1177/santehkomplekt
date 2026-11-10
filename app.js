@@ -576,13 +576,11 @@ function loadWorks() {
 
 /* ---------- Поздравление с днем рождения: салют и конфетти поверх приложения ---------- */
 const BDAY_MS = 10000; // сколько длится поздравление (затухание — в styles.css)
-const BDAY_TEXTS = ['С днем рождения!', 'С юбилеем!'];
-const BDAY_SWAP_MS = 3800; // вторая надпись — через 3 сек после того, как встала первая
 const BDAY_COLORS = ['#ff5a5f', '#ffb400', '#ffe066', '#4cd964', '#2ec5ff', '#b36bff', '#ff7ac6'];
 const BDAY_GOLD = ['#ffd24a', '#ffb400', '#ff8a00', '#fff3c4', '#ff4fa3'];
 // Залпы ракет: [мс от начала, сколько ракет]; последний — финальный
 const BDAY_VOLLEYS = [[200, 2], [900, 1], [1500, 3], [2300, 2], [2900, 1], [3500, 3], [4300, 2], [5000, 3], [5800, 2], [6500, 5]];
-// Мощные взрывы со вспышкой, ударной волной и тряской, мс от начала; первые два — когда встает надпись
+// Мощные взрывы со вспышкой, ударной волной и тряской, мс от начала; первый — когда встает надпись
 const BDAY_MEGA = [800, 4200, 5600, 6900];
 // Хоровод из сантехдеталей. Каждая рисуется в квадрате 64×64
 const PART_BRASS = '#e3ac45', PART_BRASS_D = '#b07d22', PART_CHROME = '#cfd8de', PART_CHROME_D = '#7f8f99', PART_WHITE = '#f3f5f7', PART_LINE = '#5d6d77';
@@ -676,11 +674,10 @@ const BDAY_PARTS = [
 const showBirthday = () => isBirthday(new Date()) || /[?&]salut(=|&|$)/.test(location.search);
 function Birthday({ onDone }) {
   const ref = useRef(null), stageRef = useRef(null);
-  const [phase, setPhase] = useState(0); // номер надписи в BDAY_TEXTS
   useEffect(() => {
-    const done = setTimeout(onDone, BDAY_MS), swap = setTimeout(() => setPhase(1), BDAY_SWAP_MS);
-    // «Уменьшить движение» — только надписи, без салюта
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return () => { clearTimeout(done); clearTimeout(swap); };
+    const done = setTimeout(onDone, BDAY_MS);
+    // «Уменьшить движение» — только надпись, без салюта
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return () => clearTimeout(done);
     const cv = ref.current, ctx = cv.getContext('2d');
     // Четкость не выше двойной: на больших экранах иначе тяжело недорогим телефонам
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -804,14 +801,14 @@ function Birthday({ onDone }) {
       raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
-    return () => { clearTimeout(done); clearTimeout(swap); cancelAnimationFrame(raf); removeEventListener('resize', fit); };
+    return () => { clearTimeout(done); cancelAnimationFrame(raf); removeEventListener('resize', fit); };
   }, []);
-  // Тап в любом месте закрывает поздравление. key: новая надпись — новый элемент, ее появление проигрывается заново
+  // Тап в любом месте закрывает поздравление
   return html`<div class="bday" role="dialog" aria-label="Поздравление" onClick=${onDone}>
     <div class="bday-stage" ref=${stageRef}>
       <div class="bday-rays" aria-hidden="true"></div>
       <canvas ref=${ref} aria-hidden="true"></canvas>
-      <p class=${'bday-text' + (phase ? ' next' : '')} key=${phase}>${BDAY_TEXTS[phase]}</p>
+      <p class="bday-text">С днем рождения!</p>
     </div>
   </div>`;
 }
