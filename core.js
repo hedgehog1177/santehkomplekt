@@ -441,8 +441,8 @@ function isBirthday(date) {
   return date.getMonth() + 1 === BIRTHDAY.month && date.getDate() === BIRTHDAY.day;
 }
 
-/* ---------- Схема разводки (проба): прямоугольная комната, приборы у стен, трубы ---------- */
-// Все размеры — в мм, начало координат — левый верхний угол комнаты. Хранится в объекте: job.scheme
+/* ---------- Схема разводки: комнаты, приборы у стен, трубы ---------- */
+// Все размеры — в мм, координаты общие для всех комнат. Хранится в объекте: job.scheme
 // off — на каком расстоянии от стены рисуется труба: линии идут рядом и не сливаются
 const PIPE_KINDS = {
   cold: { name: 'Холодная', off: 50, sizes: ['Ø20', 'Ø16', 'Ø25', 'Ø32'] },
@@ -450,9 +450,10 @@ const PIPE_KINDS = {
   sewer: { name: 'Канализация', off: 210, sizes: ['Ø50', 'Ø32', 'Ø110'] },
 };
 // w — ширина вдоль стены, d — глубина, c — где выводы относительно середины прибора.
-// out: вывод → [сдвиг от c, высота от пола]; у стояка высоты нет — труба выходит сразу на уровне прокладки
+// out: вывод → [сдвиг от c, высота от пола]; у стояка высоты нет — труба выходит сразу
+// на уровне прокладки, а выводы стоят наискосок, чтобы трубы и вдоль одной, и вдоль другой стены не сливались
 const FIXTURES = {
-  riser: { name: 'Стояк', w: 300, d: 300, c: 0, out: { cold: [0, null], hot: [0, null], sewer: [0, null] } },
+  riser: { name: 'Стояк', w: 300, d: 300, c: 0, out: { cold: [-100, null], hot: [-20, null], sewer: [60, null] } },
   sink: { name: 'Раковина', w: 600, d: 450, c: 0, out: { hot: [-75, 550], cold: [75, 550], sewer: [0, 500] } },
   bath: { name: 'Ванна', w: 1700, d: 700, c: -600, out: { hot: [-75, 750], cold: [75, 750], sewer: [0, 50] } },
   shower: { name: 'Душ', w: 900, d: 900, c: 0, out: { hot: [-75, 1100], cold: [75, 1100], sewer: [0, 0] } },
@@ -462,44 +463,109 @@ const FIXTURES = {
   boiler: { name: 'Бойлер', w: 450, d: 450, c: 0, out: { hot: [-50, 1200], cold: [50, 1200] } },
 };
 const SCHEME_RESERVE = 10; // запас на трубу, %
-const emptyScheme = (w, h) => ({ v: 1, room: { w, h }, run: { water: 100, sewer: 50 }, fixtures: [], pipes: [] });
+const ROOM_NAMES = ['Ванная', 'Туалет', 'Кухня', 'Коридор', 'Котельная', 'Комната'];
 const clampTo = (v, a, b) => Math.max(a, Math.min(b, v));
-const wallLen = (room, side) => (side === 'top' || side === 'bottom' ? room.w : room.h);
-// Куда встанет прибор: к ближайшей стене, целиком внутри комнаты. pos — середина прибора вдоль стены
-function placeFixture(room, type, x, y) {
-  const side = [['top', y], ['left', x], ['bottom', room.h - y], ['right', room.w - x]].sort((a, b) => a[1] - b[1])[0][0];
-  return { side, pos: cornerPos(room, type, side, side === 'top' || side === 'bottom' ? x : y) };
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const round10 = v => Math.round(v / 10) * 10;
+const rectPts = (x, y, w, h) => [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }];
+// gap — толщина перегородки: на таком расстоянии комнаты прилипают друг к другу
+const emptyScheme = () => ({ v: 2, run: { water: 100, sewer: 50 }, gap: 100, rooms: [], fixtures: [], pipes: [] });
+// Первая проба хранила одну прямоугольную комнату, а место прибора — номером стены
+function migrateScheme(s) {
+  if (!s || s.v === 2) return s || null;
+  const { w, h } = s.room, at = { top: p => ({ x: p, y: 0 }), bottom: p => ({ x: p, y: h }), left: p => ({ x: 0, y: p }), right: p => ({ x: w, y: p }) };
+  return Object.assign(emptyScheme(), { run: s.run, rooms: [{ id: 'r1', name: 'Комната', pts: rectPts(0, 0, w, h) }], pipes: s.pipes,
+    fixtures: s.fixtures.map(f => { const n = Object.assign({}, f, { room: 'r1' }, at[f.side](f.pos)); delete n.pos; return n; }) });
 }
-// Почти дошел до угла — встает в угол вплотную
-function cornerPos(room, type, side, pos) {
-  const p = fixturePos(room, type, side, pos), lo = fixturePos(room, type, side, 0), hi = fixturePos(room, type, side, wallLen(room, side));
-  return p - lo <= 100 ? lo : hi - p <= 100 ? hi : p;
+
+/* Комнаты. Контур — углы по часовой стрелке, все стены вдоль осей, поэтому сторона стены видна по ее направлению */
+function wallsOf(room) {
+  const pts = room.pts;
+  return pts.map((a, i) => {
+    const b = pts[(i + 1) % pts.length], flat = a.y === b.y;
+    return { i, a, b, flat, len: Math.abs(a.x - b.x) + Math.abs(a.y - b.y), side: flat ? (b.x > a.x ? 'top' : 'bottom') : (b.y > a.y ? 'right' : 'left'),
+      at: flat ? a.y : a.x, lo: flat ? Math.min(a.x, b.x) : Math.min(a.y, b.y), hi: flat ? Math.max(a.x, b.x) : Math.max(a.y, b.y) };
+  });
 }
-function fixturePos(room, type, side, pos) {
-  const len = wallLen(room, side), half = FIXTURES[type].w / 2;
-  return half * 2 >= len ? len / 2 : clampTo(Math.round(pos / 10) * 10, half, len - half);
+const nearestOnSeg = (p, [a, b]) => ({ x: clampTo(p.x, Math.min(a.x, b.x), Math.max(a.x, b.x)), y: clampTo(p.y, Math.min(a.y, b.y), Math.max(a.y, b.y)) });
+const wallDist = (p, w) => dist(p, nearestOnSeg(p, [w.a, w.b]));
+// Насколько точка внутри от стены (вглубь комнаты)
+const inward = (p, w) => ({ top: p.y - w.at, bottom: w.at - p.y, left: p.x - w.at, right: w.at - p.x })[w.side];
+function inRoom(room, p) {
+  const walls = wallsOf(room);
+  if (walls.some(w => wallDist(p, w) < 1)) return true;
+  return walls.filter(w => !w.flat && w.at > p.x && p.y >= w.lo && p.y < w.hi).length % 2 === 1;
 }
-// Точка прибора (u вдоль стены, v вглубь комнаты) → точка комнаты
-function fixturePoint(room, f, u, v) {
-  if (f.side === 'top') return { x: f.pos + u, y: v };
-  if (f.side === 'bottom') return { x: f.pos - u, y: room.h - v };
-  if (f.side === 'left') return { x: v, y: f.pos - u };
-  return { x: room.w - v, y: f.pos + u };
+// Убирает повторы и точки на прямой, в том числе «усы» — возврат по той же стене
+function cleanRoom(pts) {
+  let out = pts.slice(), i = 0;
+  while (out.length > 3 && i < out.length) {
+    const a = out[(i + out.length - 1) % out.length], p = out[i], b = out[(i + 1) % out.length];
+    if ((a.x === p.x && p.x === b.x) || (a.y === p.y && p.y === b.y) || (p.x === b.x && p.y === b.y)) { out.splice(i, 1); i = 0; } else i++;
+  }
+  return out;
+}
+// Контур без самопересечений и слишком коротких стен
+function roomOk(room) {
+  const w = wallsOf(room), n = w.length;
+  if (n < 4 || w.some(q => q.len < 50 || (q.a.x !== q.b.x && q.a.y !== q.b.y))) return false;
+  if (w.reduce((s, q) => s + q.a.x * q.b.y - q.b.x * q.a.y, 0) <= 0) return false;
+  const box = q => [Math.min(q.a.x, q.b.x), Math.max(q.a.x, q.b.x), Math.min(q.a.y, q.b.y), Math.max(q.a.y, q.b.y)];
+  return !w.some((p, i) => w.some((q, j) => {
+    if (j <= i + 1 || (i === 0 && j === n - 1)) return false;
+    const a = box(p), b = box(q);
+    return a[0] <= b[1] && b[0] <= a[1] && a[2] <= b[3] && b[2] <= a[3];
+  }));
+}
+function roomsOverlap(a, b) {
+  const cuts = k => Array.from(new Set(a.pts.concat(b.pts).map(p => p[k]))).sort((p, q) => p - q);
+  const xs = cuts('x'), ys = cuts('y');
+  return xs.slice(1).some((x, i) => ys.slice(1).some((y, j) => { const p = { x: (x + xs[i]) / 2, y: (y + ys[j]) / 2 }; return inRoom(a, p) && inRoom(b, p); }));
+}
+const roomsFit = rooms => rooms.every(roomOk) && !rooms.some((a, i) => rooms.slice(i + 1).some(b => roomsOverlap(a, b)));
+function boundsOf(rooms) {
+  const p = rooms.reduce((a, r) => a.concat(r.pts), []), xs = p.map(q => q.x), ys = p.map(q => q.y);
+  return { x: Math.min.apply(null, xs), y: Math.min.apply(null, ys), w: Math.max.apply(null, xs) - Math.min.apply(null, xs), h: Math.max.apply(null, ys) - Math.min.apply(null, ys) };
+}
+const isRect = room => room.pts.length === 4;
+
+/* Приборы: x, y — середина задней стороны на стене, side — у какой стены */
+// Ставит прибор на стену указанной стороны рядом с точкой, целиком между углами; corner — почти в углу встает в угол
+function seatOnWall(w, type, p, corner) {
+  const half = FIXTURES[type].w / 2, c = w.flat ? p.x : p.y;
+  let q = half * 2 >= w.len ? (w.lo + w.hi) / 2 : clampTo(round10(c), w.lo + half, w.hi - half);
+  if (corner && half * 2 < w.len) q = q - w.lo - half <= 100 ? w.lo + half : w.hi - half - q <= 100 ? w.hi - half : q;
+  return Object.assign({ side: w.side }, w.flat ? { x: q, y: w.at } : { x: w.at, y: q });
+}
+const nearestWall = (walls, p) => walls.slice().sort((a, b) => wallDist(p, a) - wallDist(p, b))[0];
+function placeFixture(rooms, type, p) {
+  const here = rooms.find(r => inRoom(r, p)), list = (here ? [here] : rooms).reduce((a, r) => a.concat(wallsOf(r).map(w => Object.assign(w, { room: r.id }))), []);
+  const w = nearestWall(list, p);
+  return Object.assign({ room: w.room }, seatOnWall(w, type, p, true));
+}
+// Стена, у которой стоит прибор
+const wallOf = (room, f) => { const all = wallsOf(room), same = all.filter(w => w.side === f.side); return nearestWall(same.length ? same : all, f); };
+// Точка прибора (u вдоль стены, v вглубь комнаты) → точка плана
+function fixturePoint(f, u, v) {
+  if (f.side === 'top') return { x: f.x + u, y: f.y + v };
+  if (f.side === 'bottom') return { x: f.x - u, y: f.y - v };
+  if (f.side === 'left') return { x: f.x + v, y: f.y - u };
+  return { x: f.x - v, y: f.y + u };
 }
 // Выводы прибора: { kind, x, y, h }. f.h — высоты, поправленные мастером, f.flip — слив с другой стороны
-function fixtureOutlets(room, f) {
+function fixtureOutlets(f) {
   const t = FIXTURES[f.type], c = f.flip ? -t.c : t.c;
   return Object.keys(t.out).map(kind => {
-    const [shift, h] = t.out[kind], p = fixturePoint(room, f, c + shift, PIPE_KINDS[kind].off);
+    const [shift, h] = t.out[kind], p = fixturePoint(f, c + shift, PIPE_KINDS[kind].off);
     return { f: f.id, type: f.type, kind, x: p.x, y: p.y, h: h != null && f.h && f.h[kind] != null ? f.h[kind] : h };
   });
 }
-const schemeOutlets = s => s.fixtures.reduce((a, f) => a.concat(fixtureOutlets(s.room, f)), []);
+const schemeOutlets = s => s.fixtures.reduce((a, f) => a.concat(fixtureOutlets(f)), []);
+
+/* Трубы: точки ломаной, отрезки только вдоль осей */
 const segsOf = pts => pts.slice(1).map((b, i) => [pts[i], b]);
-const segLen = ([a, b]) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y); // отрезки только вдоль стен
+const segLen = ([a, b]) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 const pipeLen = pts => segsOf(pts).reduce((n, g) => n + segLen(g), 0);
-const nearestOnSeg = (p, [a, b]) => ({ x: clampTo(p.x, Math.min(a.x, b.x), Math.max(a.x, b.x)), y: clampTo(p.y, Math.min(a.y, b.y), Math.max(a.y, b.y)) });
-const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 // Куда попал палец: вывод прибора, труба того же вида (врезка), линия вдоль стены или свободное место.
 // from — предыдущая точка трубы: рядом с ней по одной из осей линия выравнивается; tol — радиус прилипания
 function snapPoint(s, kind, p, from, tol) {
@@ -515,20 +581,29 @@ function snapPoint(s, kind, p, from, tol) {
     return q;
   }));
   if (pipe) return { x: pipe.x, y: pipe.y, on: 'pipe' };
-  const off = PIPE_KINDS[kind].off;
-  const axis = (v, len, prev) => {
+  const off = PIPE_KINDS[kind].off, room = s.rooms.find(r => inRoom(r, p)), walls = room ? wallsOf(room) : [];
+  const axis = (v, across, prev, flat) => {
     if (prev != null && Math.abs(v - prev) <= tol) return prev;
-    if (v <= off + tol) return off;
-    if (v >= len - off - tol) return len - off;
-    return Math.round(v / 50) * 50;
+    const w = walls.filter(q => q.flat === flat && across >= q.lo - off && across <= q.hi + off && inward(p, q) >= -1 && inward(p, q) <= off + tol)
+      .sort((a, b) => inward(p, a) - inward(p, b))[0];
+    return w ? w.at + (w.side === 'top' || w.side === 'left' ? off : -off) : Math.round(v / 50) * 50;
   };
-  return { x: axis(p.x, s.room.w, from && from.x), y: axis(p.y, s.room.h, from && from.y), on: 'free' };
+  return { x: axis(p.x, p.y, from && from.x, false), y: axis(p.y, p.x, from && from.y, true), on: 'free' };
 }
-// Путь от a до b только вдоль стен. Не на одной линии — добавляется угол; из двух возможных берется тот,
-// при котором труба идет ближе к стенам
-function routePipe(room, a, b) {
+// Путь от a до b только вдоль осей. Не на одной линии — добавляется угол; из двух возможных берется тот,
+// при котором труба идет ближе к стенам и не выходит из комнат
+function routePipe(rooms, a, b) {
   if (a.x === b.x || a.y === b.y) return [b];
-  const cost = pts => segsOf(pts).reduce((n, g) => n + segLen(g) * (g[0].y === g[1].y ? Math.min(g[0].y, room.h - g[0].y) : Math.min(g[0].x, room.w - g[0].x)), 0);
+  const walls = rooms.map(wallsOf);
+  const cost = pts => segsOf(pts).reduce((n, g) => {
+    const flat = g[0].y === g[1].y, steps = Math.max(1, Math.round(segLen(g) / 100));
+    for (let i = 0; i < steps; i++) {
+      const t = (i + .5) / steps, p = { x: g[0].x + (g[1].x - g[0].x) * t, y: g[0].y + (g[1].y - g[0].y) * t }, r = rooms.findIndex(q => inRoom(q, p));
+      const near = r < 0 ? [] : walls[r].filter(w => w.flat === flat && (flat ? p.x : p.y) >= w.lo && (flat ? p.x : p.y) <= w.hi).map(w => Math.abs(w.at - (flat ? p.y : p.x)));
+      n += segLen(g) / steps * (near.length ? Math.min.apply(null, near) : 5000);
+    }
+    return n;
+  }, 0);
   const c1 = { x: b.x, y: a.y }, c2 = { x: a.x, y: b.y };
   return [cost([a, c1, b]) <= cost([a, c2, b]) ? c1 : c2, b];
 }
@@ -543,36 +618,116 @@ function cleanPts(pts) {
   });
   return out;
 }
-// Прибор передвинули: концы труб, стоявшие на его выводах, переезжают следом
-function updateFixture(s, id, patch) {
-  const old = s.fixtures.find(f => f.id === id), f = Object.assign({}, old, patch);
-  f.pos = fixturePos(s.room, f.type, f.side, f.pos);
-  const was = fixtureOutlets(s.room, old), now = fixtureOutlets(s.room, f);
-  const moveEnd = (pts, from, to) => {
-    if (dist(pts[0], from) >= 1) return pts;
-    const next = pts[1], after = pts[2];
-    // Соседний угол скользит по своей линии, остальная труба остается на месте
-    if (after) return cleanPts([to, next.y === after.y ? { x: to.x, y: next.y } : { x: next.x, y: to.y }].concat(pts.slice(2)));
-    return cleanPts([to].concat(routePipe(s.room, to, next)));
-  };
-  const pipes = s.pipes.map(p => {
-    let pts = p.pts;
-    was.forEach((o, i) => {
-      if (o.kind !== p.kind || dist(o, now[i]) < 1) return;
-      pts = moveEnd(pts, o, now[i]);
-      pts = moveEnd(pts.slice().reverse(), o, now[i]).reverse();
-    });
-    return pts === p.pts ? p : Object.assign({}, p, { pts });
-  }).filter(p => p.pts.length > 1);
-  return Object.assign({}, s, { fixtures: s.fixtures.map(x => (x.id === id ? f : x)), pipes });
+
+/* Правки, при которых трубы едут за приборами и стенами */
+// К каким выводам подключены концы каждой трубы
+const linksOf = s => { const outs = schemeOutlets(s), find = (p, kind) => outs.find(o => o.kind === kind && dist(o, p) < 1); return s.pipes.map(p => [find(p.pts[0], p.kind), find(p.pts[p.pts.length - 1], p.kind)]); };
+// Конец трубы — на новое место: соседний угол скользит по своей линии, остальная труба остается
+function moveEnd(rooms, pts, to) {
+  if (dist(pts[0], to) < 1) return pts;
+  const next = pts[1], after = pts[2];
+  if (after && (next.x === after.x || next.y === after.y)) return [to, next.y === after.y ? { x: to.x, y: next.y } : { x: next.x, y: to.y }].concat(pts.slice(2));
+  return [to].concat(routePipe(rooms, to, next), pts.slice(2));
 }
-// Новый размер комнаты: приборы остаются у своих стен, трубы у правой и нижней стены едут вместе с ними
-function resizeRoom(s, w, h) {
-  const dx = w - s.room.w, dy = h - s.room.h, near = 300;
-  const mv = p => ({ x: p.x >= s.room.w - near ? p.x + dx : Math.min(p.x, w), y: p.y >= s.room.h - near ? p.y + dy : Math.min(p.y, h) });
-  let next = Object.assign({}, s, { room: { w, h }, pipes: s.pipes.map(p => Object.assign({}, p, { pts: cleanPts(p.pts.map(mv)) })).filter(p => p.pts.length > 1) });
-  next.fixtures = s.fixtures.map(f => Object.assign({}, f, { pos: fixturePos(next.room, f.type, f.side, f.pos) }));
-  return next;
+// next — схема с новыми комнатами и приборами; move — куда сдвинуть точки труб (или null)
+function relink(s, next, move) {
+  const outs = schemeOutlets(next), links = linksOf(s);
+  const pipes = s.pipes.map((p, i) => {
+    let pts = move ? p.pts.map(move) : p.pts;
+    links[i].forEach((o, end) => {
+      const to = o && outs.find(q => q.f === o.f && q.kind === o.kind);
+      if (!to) return;
+      const at = { x: to.x, y: to.y };
+      pts = end ? moveEnd(next.rooms, pts.slice().reverse(), at).reverse() : moveEnd(next.rooms, pts, at);
+    });
+    // Сдвинулась только часть точек — косой участок заменяется углом
+    pts = pts.slice(1).reduce((a, q) => a.concat(routePipe(next.rooms, a[a.length - 1], q)), [pts[0]]);
+    return Object.assign({}, p, { pts: cleanPts(pts) });
+  }).filter(p => p.pts.length > 1);
+  return Object.assign({}, next, { pipes });
+}
+function updateFixture(s, id, patch) {
+  const next = Object.assign({}, s, { fixtures: s.fixtures.map(f => (f.id === id ? Object.assign({}, f, patch) : f)) });
+  return relink(s, next, null);
+}
+// Комната id получает контур pts; null — не помещается. move двигает точки труб и приборы этой комнаты
+function reshapeRoom(s, id, pts, move) {
+  const room = Object.assign({}, s.rooms.find(r => r.id === id), { pts: cleanRoom(pts) });
+  const rooms = s.rooms.map(r => (r.id === id ? room : r));
+  if (!roomsFit(rooms)) return null;
+  const fixtures = s.fixtures.map(f => {
+    if (f.room !== id) return f;
+    const q = Object.assign({}, f, move ? move(f) : null);
+    return Object.assign(q, seatOnWall(wallOf(room, q), q.type, q, false));
+  });
+  return relink(s, Object.assign({}, s, { rooms, fixtures }), move);
+}
+// Сдвиг стены (вправо и вниз — плюс). Все, что стоит у нее ближе 30 см, едет вместе с ней
+function shiftWall(s, id, i, delta) {
+  const room = s.rooms.find(r => r.id === id), w = wallsOf(room)[i], n = room.pts.length;
+  const add = p => Object.assign({}, p, w.flat ? { y: p.y + delta } : { x: p.x + delta });
+  return reshapeRoom(s, id, room.pts.map((p, j) => (j === i || j === (i + 1) % n ? add(p) : p)), p => {
+    const along = w.flat ? p.x : p.y;
+    return inRoom(room, p) && inward(p, w) <= 300 && along >= w.lo - 1 && along <= w.hi + 1 ? { x: add(p).x, y: add(p).y } : { x: p.x, y: p.y };
+  });
+}
+// Новая длина стены: двигается соседняя стена справа или снизу
+function resizeWall(s, id, i, len) {
+  const all = wallsOf(s.rooms.find(r => r.id === id)), w = all[i], n = all.length;
+  return shiftWall(s, id, w.side === 'top' || w.side === 'right' ? (i + 1) % n : (i + n - 1) % n, len - w.len);
+}
+// Труба, проведенная там, где теперь выступ (углы a и b), обходит его вдоль новых стен
+function aroundCut(rooms, p, a, b) {
+  const off = PIPE_KINDS[p.kind].off, x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+  const hits = (g, m) => Math.max(g[0].x, g[1].x) > x0 - m && Math.min(g[0].x, g[1].x) < x1 + m && Math.max(g[0].y, g[1].y) > y0 - m && Math.min(g[0].y, g[1].y) < y1 + m;
+  const within = q => q.x > x0 - off && q.x < x1 + off && q.y > y0 - off && q.y < y1 + off, end = p.pts[p.pts.length - 1];
+  if (!segsOf(p.pts).some(g => hits(g, 0)) || within(p.pts[0]) || within(end)) return p;
+  // Входит и выходит через границу «выступ плюс отступ трубы», между ними идет по этой границе: из двух сторон та, что внутри комнат
+  const edge = g => nearestOnSeg({ x: clampTo(g[0].x, x0 - off, x1 + off), y: clampTo(g[0].y, y0 - off, y1 + off) }, g);
+  const segs = segsOf(p.pts), i = segs.findIndex(g => hits(g, off)), j = segs.length - 1 - segs.slice().reverse().findIndex(g => hits(g, off));
+  const A = edge(segs[i]), B = edge([segs[j][1], segs[j][0]]), box = rectPts(x0 - off, y0 - off, x1 - x0 + 2 * off, y1 - y0 + 2 * off);
+  const at = q => box.findIndex((c, n) => dist(q, nearestOnSeg(q, [c, box[(n + 1) % 4]])) < 1), ia = at(A), ib = at(B);
+  const way = back => { const out = []; for (let n = ia; n !== ib; n = (n + (back ? 3 : 1)) % 4) out.push(box[back ? n : (n + 1) % 4]); return out; };
+  // На одной стороне обход вперед пуст; вырезан угол комнаты — подходит только одна сторона
+  const ok = [way(false), way(true)].filter(w => w.every(q => rooms.some(r => inRoom(r, q)))).sort((c, d) => pipeLen([A].concat(c, B)) - pipeLen([A].concat(d, B)))[0];
+  return ok ? Object.assign({}, p, { pts: cleanPts(p.pts.slice(0, i + 1).concat(A, ok, B, p.pts.slice(j + 1))) }) : p;
+}
+// Ниша (наружу) или выступ (в комнату): from — отступ от левого или верхнего конца стены
+function notchWall(s, id, i, from, width, depth, inside) {
+  const room = s.rooms.find(r => r.id === id), w = wallsOf(room)[i];
+  if (from < 0 || width <= 0 || depth <= 0 || from + width > w.len) return null;
+  const along = { x: Math.sign(w.b.x - w.a.x), y: Math.sign(w.b.y - w.a.y) }, deep = (inside ? 1 : -1) * depth;
+  const start = w.side === 'top' || w.side === 'right' ? from : w.len - from - width;
+  const p = (u, v) => ({ x: w.a.x + along.x * u - along.y * v, y: w.a.y + along.y * u + along.x * v });
+  const next = reshapeRoom(s, id, room.pts.slice(0, i + 1).concat([p(start, 0), p(start, deep), p(start + width, deep), p(start + width, 0)], room.pts.slice(i + 1)), null);
+  return next && inside ? Object.assign({}, next, { pipes: next.pipes.map(q => aroundCut(next.rooms, q, p(start, 0), p(start + width, deep))) }) : next;
+}
+function moveRoom(s, id, dx, dy) {
+  const room = s.rooms.find(r => r.id === id), to = p => ({ x: p.x + dx, y: p.y + dy });
+  return reshapeRoom(s, id, room.pts.map(to), p => (inRoom(room, p) ? to(p) : { x: p.x, y: p.y }));
+}
+// Новая комната встает справа от остальных через перегородку, дальше ее перетаскивают
+function addRoom(s, id, name, w, h) {
+  const b = s.rooms.length ? boundsOf(s.rooms) : null;
+  return Object.assign({}, s, { rooms: s.rooms.concat({ id, name, pts: b ? rectPts(b.x + b.w + s.gap, b.y, w, h) : rectPts(0, 0, w, h) }) });
+}
+const removeRoom = (s, id) => {
+  const room = s.rooms.find(r => r.id === id);
+  return Object.assign({}, s, { rooms: s.rooms.filter(r => r.id !== id), fixtures: s.fixtures.filter(f => f.room !== id), pipes: s.pipes.filter(p => !p.pts.every(q => inRoom(room, q))) });
+};
+// Прилипание стены к соседям: через перегородку от встречной стены или вровень с такой же. at — координата стены
+const FACING = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
+function snapWallAt(s, id, w, at, tol, own) {
+  const out = w.side === 'right' || w.side === 'bottom' ? -1 : 1;
+  const list = s.rooms.reduce((a, r) => a.concat(r.id === id && !own ? [] : wallsOf(r).filter(q => !(r.id === id && q.i === w.i))
+    .map(q => (q.side === w.side ? q.at : r.id !== id && q.side === FACING[w.side] ? q.at + out * s.gap : null))), [])
+    .filter(v => v != null && Math.abs(v - at) <= tol).sort((a, b) => Math.abs(a - at) - Math.abs(b - at));
+  return list.length ? list[0] : round10(at);
+}
+function snapRoom(s, id, dx, dy, tol) {
+  const walls = wallsOf(s.rooms.find(r => r.id === id));
+  const axis = (d, flat) => walls.filter(w => w.flat === flat).map(w => { const to = snapWallAt(s, id, w, w.at + d, tol, false) - w.at; return { to, off: Math.abs(to - d) + (to === round10(w.at + d) - w.at ? tol : 0) }; }).sort((a, b) => a.off - b.off)[0].to;
+  return { dx: axis(dx, false), dy: axis(dy, true) };
 }
 // Метраж по видам и диаметрам и неподключенные выводы. Общий участок двух труб одного вида и диаметра
 // считается один раз: дальше по нему идет одна труба с тройником. К плану добавляются подъемы к выводам
@@ -628,8 +783,10 @@ return {
   PIN_LEN, PIN_LOCK_AFTER, PIN_MAX_TRIES, PIN_PAUSE, isPin, pinLockedOnStart, pinLockedOnReturn, pinFail, pinWait,
   hashPin, makePinRecord, checkPin,
   BIRTHDAY, isBirthday,
-  PIPE_KINDS, FIXTURES, SCHEME_RESERVE, emptyScheme, placeFixture, fixturePos, cornerPos, fixtureOutlets, schemeOutlets,
-  segsOf, segLen, pipeLen, nearestOnSeg, snapPoint, routePipe, cleanPts, updateFixture, resizeRoom, schemeTotals, metersWithReserve,
+  PIPE_KINDS, FIXTURES, SCHEME_RESERVE, ROOM_NAMES, emptyScheme, migrateScheme,
+  wallsOf, wallOf, wallDist, inRoom, roomOk, roomsFit, boundsOf, isRect, addRoom, removeRoom, moveRoom, snapRoom, shiftWall, snapWallAt, resizeWall, notchWall,
+  placeFixture, seatOnWall, fixturePoint, fixtureOutlets, schemeOutlets, updateFixture,
+  segsOf, segLen, pipeLen, nearestOnSeg, snapPoint, routePipe, cleanPts, schemeTotals, metersWithReserve,
   normalizeItems, normalizeJob, backupJobs, mergeJobs, buildText,
 };
 });

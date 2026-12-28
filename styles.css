@@ -224,21 +224,24 @@ a.btn { text-decoration: none; color: var(--fg); }
 @keyframes bday-beat { 50% { transform: scale(1.06); } }
 @media (prefers-reduced-motion: reduce) { .bday-text { animation: fade .6s ease-out both; } .bday-rays { display: none; } }
 
-/* Схема разводки (проба): на весь экран, под окнами и уведомлениями */
+/* Схема разводки: на весь экран, под окнами и уведомлениями */
 .scheme { --cold: #2f8fe0; --hot: #e2483d; --sewer: #8a969e; position: fixed; inset: 0; z-index: 40; background: var(--bg); display: flex; flex-direction: column; padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px); }
 .sch-top { display: flex; align-items: center; gap: 10px; padding: 10px 12px 6px; }
-.sch-top .help-btn, .sch-room { min-height: 44px; }
+.sch-top .help-btn, .sch-send { min-height: 44px; }
 .sch-title { flex: 1; min-width: 0; display: grid; line-height: 1.25; }
 .sch-title span { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sch-room { white-space: nowrap; }
-.sch-hint { margin: 0; padding: 4px 14px; min-height: 48px; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 14px; color: var(--muted); }
+.sch-hint { margin: 0; padding: 4px 14px; height: 52px; flex: none; line-height: 1.3; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 14px; color: var(--muted); }
 .sch-hint.live { color: var(--fg); font-weight: 600; font-size: 16px; }
-.sch-box { flex: 1; min-height: 0; overflow: hidden; }
+.sch-box { flex: 1; min-height: 0; overflow: hidden; position: relative; }
+.sch-fit { position: absolute; right: 12px; bottom: 10px; box-shadow: var(--shadow); }
 .sch-box svg { display: block; touch-action: none; user-select: none; -webkit-user-select: none; }
-.sch-walls { fill: var(--surface); stroke: var(--fg); stroke-width: 4; }
-.sch-dim { fill: var(--muted); font-size: 13px; text-anchor: middle; }
-.sch-f rect, .sch-f circle, .sch-f ellipse { fill: none; stroke: var(--muted); stroke-width: 1.2; vector-effect: non-scaling-stroke; opacity: .6; }
-.sch-f .body { fill: var(--surface-2); opacity: 1; }
+.sch-walls { fill: var(--surface); stroke: var(--fg); stroke-width: 4; } .sch-walls.sel { stroke: var(--water); }
+.sch-wall-sel { stroke: var(--water); stroke-width: 9; stroke-linecap: round; }
+.sch-room-name { fill: var(--muted); font-size: 15px; font-weight: 600; text-anchor: middle; paint-order: stroke; stroke: var(--surface); stroke-width: 5px; stroke-linejoin: round; }
+.sch-faint { opacity: .35; }
+.sch-dim { fill: var(--fg); font-size: 13px; font-weight: 600; text-anchor: middle; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
+.sch-f rect, .sch-f ellipse { fill: none; stroke: var(--muted); stroke-width: 1.2; vector-effect: non-scaling-stroke; opacity: .6; }
+.sch-f .body { fill: var(--surface-2); opacity: 1; stroke-width: 1.6; }
 .sch-name { fill: var(--fg); font-size: 11.5px; text-anchor: middle; paint-order: stroke; stroke: var(--surface-2); stroke-width: 3px; }
 .sch-f.ghost { opacity: .75; }
 .sch-f.ghost .body { stroke: var(--water); stroke-width: 2.5; }
@@ -256,11 +259,14 @@ a.btn { text-decoration: none; color: var(--fg); }
 .sch-sum span:not(.miss)::before { content: ""; display: inline-block; width: 14px; height: 4px; border-radius: 2px; margin-right: 6px; vertical-align: middle; background: var(--pipe, transparent); }
 .sch-sum .miss { color: var(--brass); font-weight: 600; }
 .sch-row { display: flex; gap: 6px; }
-.sch-row .btn { flex: 1; padding-inline: 6px; font-size: 14px; }
+.sch-row .btn { flex: 1 1 auto; padding-inline: 4px; font-size: 14px; white-space: nowrap; }
+@media (max-width: 350px) { .sch-row { gap: 6px; } .sch-row .btn { font-size: 13px; } }
 .sch-kind { box-shadow: inset 0 -4px 0 var(--pipe); }
-.sch-kind[aria-pressed="true"] { background: var(--water-soft); border-color: var(--water); }
+.scheme .btn[aria-pressed="true"] { background: var(--water-soft); border-color: var(--water); }
 .sch-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: end; }
 .sch-h span { font-size: 14px; border-left: 4px solid var(--pipe); padding-left: 8px; }
+.sch-names { display: flex; flex-wrap: wrap; gap: 6px; }
+.sch-err { margin: 0; color: var(--danger); font-size: 14px; }
 .sch-add { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .sch-table { width: 100%; border-collapse: collapse; font-size: 15px; }
 .sch-table th { text-align: left; font-size: 13px; font-weight: 600; color: var(--muted); }

@@ -116,6 +116,8 @@
 
     // Кнопка «Назад» на Android в PWA — это шаг назад по истории.
     // Пока открыто окно, держим в истории лишнюю запись и перехватываем её.
+    // После перезагрузки с открытым окном его отметка остается, а окна уже нет
+    if (history.state && history.state.santehBack) history.replaceState(null, '');
     window.addEventListener('popstate', () => {
       if (ignorePop) { ignorePop = false; return; }
       // Записи без касания между ними Chrome проскакивает — закрываем все уровни выше того, где оказались

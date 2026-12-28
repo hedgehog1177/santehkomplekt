@@ -12,8 +12,10 @@ const {
   filterWorks, mergeWorkLists, buildClientText, buildPriceListText,
   PIN_LEN, pinLockedOnStart, pinLockedOnReturn, pinFail, pinWait, makePinRecord, checkPin,
   isBirthday,
-  PIPE_KINDS, FIXTURES, SCHEME_RESERVE, emptyScheme, placeFixture, cornerPos, fixtureOutlets, schemeOutlets,
-  segsOf, segLen, pipeLen, nearestOnSeg, snapPoint, routePipe, cleanPts, updateFixture, resizeRoom, schemeTotals, metersWithReserve,
+  PIPE_KINDS, FIXTURES, SCHEME_RESERVE, ROOM_NAMES, emptyScheme, migrateScheme,
+  wallsOf, wallOf, wallDist, inRoom, boundsOf, isRect, addRoom, removeRoom, moveRoom, snapRoom, shiftWall, snapWallAt, resizeWall, notchWall,
+  placeFixture, seatOnWall, fixturePoint, fixtureOutlets, schemeOutlets, updateFixture,
+  segsOf, segLen, pipeLen, nearestOnSeg, snapPoint, routePipe, cleanPts, schemeTotals, metersWithReserve,
 } = SantehCore;
 
 const fuse = new Fuse(PARTS.map(x => Object.assign({}, x, { sizesText: x.sizes.join(' '), groupName: GROUP_NAME[x.group] })), {
@@ -557,58 +559,177 @@ function ListView({ job, onEdit, onStep, onEditWork, onStepWork, onClientText, o
 }
 
 
-/* ---------- Схема разводки (проба) ---------- */
+/* ---------- Схема разводки ---------- */
 const mText = mm => (Math.round(mm / 10) / 100).toFixed(2).replace('.', ',') + ' м';
 const cmText = mm => String(Math.round(mm) / 10).replace('.', ',');
 // Поле в сантиметрах → мм; не число или вне пределов — null
 const cmParse = (v, min, max) => { const n = Number(String(v).trim().replace(',', '.')); return String(v).trim() && n >= min && n <= max ? Math.round(n * 10) : null; };
 const KINDS = Object.keys(PIPE_KINDS);
-// Прибор рисуется в своих координатах (u вдоль стены, v от стены), матрица ставит его к нужной стене
-const fixtureMatrix = (room, f) => ({ top: [1, 0, 0, 1, f.pos, 0], bottom: [-1, 0, 0, -1, f.pos, room.h], left: [0, -1, 1, 0, 0, f.pos], right: [0, 1, -1, 0, room.w, f.pos] })[f.side];
+// Рисунок прибора в его координатах: u вдоль стены от середины, v вглубь комнаты. Один и тот же для экрана и для картинки
 const FIXTURE_ART = {
-  sink: t => html`<rect x=${-t.w / 2 + 70} y="120" width=${t.w - 140} height=${t.d - 180} rx="110"/>`,
-  kitchen: t => html`<rect x=${-t.w / 2 + 80} y="140" width=${t.w - 160} height=${t.d - 220} rx="50"/>`,
-  bath: t => html`<rect x=${-t.w / 2 + 60} y="60" width=${t.w - 120} height=${t.d - 120} rx="180"/>`,
-  shower: t => html`<rect x=${-t.w / 2 + 50} y="50" width=${t.w - 100} height=${t.d - 100} rx="60"/>`,
-  toilet: t => html`<rect x=${-t.w / 2 + 20} y="10" width=${t.w - 40} height="170" rx="30"/><ellipse cx="0" cy="410" rx="165" ry="215"/>`,
-  washer: t => html`<circle cx="0" cy=${t.d / 2} r="190"/>`,
-  boiler: () => html`<circle cx="0" cy="225" r="205"/>`,
-  riser: () => null,
+  sink: [['r', -230, 120, 460, 270, 110]],
+  kitchen: [['r', -320, 140, 640, 380, 50]],
+  bath: [['r', -790, 60, 1580, 580, 180]],
+  shower: [['r', -400, 50, 800, 800, 60]],
+  toilet: [['r', -180, 10, 360, 170, 30], ['e', 0, 410, 165, 215]],
+  washer: [['e', 0, 300, 190, 190]],
+  boiler: [['e', 0, 225, 205, 205]],
+  riser: [],
 };
+const fixtureShapes = type => [['r', -FIXTURES[type].w / 2, 0, FIXTURES[type].w, FIXTURES[type].d, 40]].concat(FIXTURE_ART[type]);
+// Матрица из координат прибора в координаты плана
+const fixtureMatrix = f => { const o = fixturePoint(f, 0, 0), u = fixturePoint(f, 1, 0), v = fixturePoint(f, 0, 1); return [u.x - o.x, u.y - o.y, v.x - o.x, v.y - o.y, o.x, o.y]; };
+// Размер стены пишется снаружи, а если там соседняя комната — внутри; pad — отступ в мм
+function wallLabel(rooms, w, pad) {
+  const mid = { x: (w.a.x + w.b.x) / 2, y: (w.a.y + w.b.y) / 2 }, d = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] }[w.side];
+  const at = k => ({ x: mid.x + d[0] * k, y: mid.y + d[1] * k });
+  return rooms.some(r => inRoom(r, at(pad)) || inRoom(r, at(pad * 1.9))) ? at(-pad) : at(pad);
+}
+// Место для названия комнаты: где свободнее от стен, приборов и труб
+function roomCenter(room, s) {
+  const b = boundsOf([room]), list = [];
+  for (let i = 1; i < 10; i++) for (let j = 1; j < 10; j++) list.push({ x: b.x + b.w * i / 10, y: b.y + b.h * j / 10 });
+  const lines = s.pipes.reduce((a, p) => a.concat(segsOf(p.pts)), []);
+  const boxes = s.fixtures.map(f => { const t = FIXTURES[f.type], q = fixturePoint(f, -t.w / 2, 0), e = fixturePoint(f, t.w / 2, t.d); return [{ x: Math.min(q.x, e.x), y: Math.min(q.y, e.y) }, { x: Math.max(q.x, e.x), y: Math.max(q.y, e.y) }]; });
+  const free = p => Math.min.apply(null, wallsOf(room).map(w => wallDist(p, w)).concat(lines.concat(boxes).map(g => { const n = nearestOnSeg(p, g); return Math.hypot(n.x - p.x, n.y - p.y); })));
+  return list.filter(p => inRoom(room, p)).map(p => ({ p, d: free(p) })).sort((a, c) => c.d - a.d)[0].p;
+}
 
-function RoomSheet({ scheme, onSave, onClose }) {
-  const [w, setW] = useState(scheme ? cmText(scheme.room.w) : '');
-  const [h, setH] = useState(scheme ? cmText(scheme.room.h) : '');
-  const [water, setWater] = useState(cmText(scheme ? scheme.run.water : 100));
-  const [sewer, setSewer] = useState(cmText(scheme ? scheme.run.sewer : 50));
-  const v = { w: cmParse(w, 60, 1500), h: cmParse(h, 60, 1500), water: cmParse(water, 0, 400), sewer: cmParse(sewer, 0, 400) };
-  const ok = Object.keys(v).every(k => v[k] != null);
-  const field = (label, val, set, ph) => html`<label class="field"><span class="lbl">${label}</span><input inputMode="decimal" autoComplete="off" value=${val} placeholder=${ph} onChange=${e => set(e.target.value)} /></label>`;
-  return html`<${Sheet} onClose=${onClose} label="Размер комнаты">
-    <h3>Размер комнаты</h3>
-    <form onSubmit=${e => { e.preventDefault(); if (ok) onSave(v); }}>
-      <div class="sch-two">${field('Ширина, см', w, setW, '240')}${field('Длина, см', h, setH, '180')}</div>
-      <p class="sub">На какой высоте от пола идут трубы. Нужно, чтобы посчитать подъемы к выводам.</p>
-      <div class="sch-two">${field('Вода, см', water, setWater, '10')}${field('Канализация, см', sewer, setSewer, '5')}</div>
-      <button type="submit" className="btn primary block" disabled=${!ok}>${scheme ? 'Сохранить' : 'Начать'}</button>
+// Схема картинкой: светлый лист с названием объекта, планом и метражом
+async function schemePicture(job, s) {
+  const W = 1600, pad = 90, b = boundsOf(s.rooms), totals = schemeTotals(s);
+  const k = Math.min((W - 2 * pad - 120) / b.w, 1500 / b.h, .6), planH = b.h * k, top = job.address ? 290 : 240;
+  const cv = document.createElement('canvas'), g = cv.getContext('2d');
+  cv.width = W; cv.height = Math.round(top + planH + 150 + Math.max(1, totals.rows.length) * 58 + 110);
+  const color = { cold: '#1f7fd0', hot: '#d63b30', sewer: '#7b878f' }, ink = '#13222c', soft = '#5a6b76';
+  try { await Promise.all(['400 30px "Golos Text"', '700 30px "Golos Text"'].map(f => document.fonts.load(f, 'Схема'))); } catch (e) { /* без шрифта — системный */ }
+  const text = (t, x, y, size, o = {}) => {
+    g.font = (o.bold ? 700 : 400) + ' ' + size + 'px "Golos Text", sans-serif'; g.textAlign = o.align || 'left'; g.textBaseline = 'middle';
+    if (o.halo) { g.lineJoin = 'round'; g.lineWidth = 9; g.strokeStyle = o.halo; g.strokeText(t, x, y); }
+    g.fillStyle = o.color || ink; g.fillText(t, x, y);
+  };
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, cv.height);
+  text('Схема разводки', pad, 84, 30, { color: soft });
+  text(job.name, pad, 136, 52, { bold: true });
+  if (job.address) text(job.address, pad, 192, 32, { color: soft });
+  text(today(), W - pad, 84, 30, { color: soft, align: 'right' });
+  const X = x => (W - b.w * k) / 2 + (x - b.x) * k, Y = y => top + (y - b.y) * k;
+  const line = (pts, close) => { g.beginPath(); pts.forEach((p, i) => (i ? g.lineTo(X(p.x), Y(p.y)) : g.moveTo(X(p.x), Y(p.y)))); if (close) g.closePath(); };
+  g.lineJoin = 'miter'; g.lineCap = 'round';
+  s.rooms.forEach(r => { line(r.pts, true); g.fillStyle = '#fafbfc'; g.fill(); g.lineWidth = 9; g.strokeStyle = ink; g.stroke(); });
+  s.fixtures.forEach(f => {
+    const m = fixtureMatrix(f);
+    fixtureShapes(f.type).forEach((q, i) => {
+      g.save(); g.translate(X(0), Y(0)); g.scale(k, k); g.transform.apply(g, m);
+      g.beginPath();
+      if (q[0] === 'r') g.roundRect(q[1], q[2], q[3], q[4], q[5]); else g.ellipse(q[1], q[2], q[3], q[4], 0, 0, 7);
+      g.restore();
+      if (!i) { g.fillStyle = '#eef2f4'; g.fill(); }
+      g.lineWidth = i ? 2 : 3; g.strokeStyle = '#93a5b0'; g.stroke();
+    });
+  });
+  g.lineJoin = 'round';
+  s.pipes.forEach(p => { line(p.pts); g.lineWidth = p.kind !== 'sewer' ? 8 : p.size === 'Ø110' ? 20 : 13; g.strokeStyle = color[p.kind]; g.stroke(); });
+  schemeOutlets(s).forEach(o => { g.beginPath(); g.arc(X(o.x), Y(o.y), 10, 0, 7); g.fillStyle = '#ffffff'; g.fill(); g.lineWidth = 5; g.strokeStyle = color[o.kind]; g.stroke(); });
+  s.rooms.forEach(r => { const c = roomCenter(r, s); text(r.name, X(c.x), Y(c.y), 34, { color: '#93a5b0', align: 'center', halo: '#fafbfc' }); });
+  s.fixtures.forEach(f => { const c = fixturePoint(f, 0, FIXTURES[f.type].d * .7); text(FIXTURES[f.type].name, X(c.x), Y(c.y), 26, { align: 'center', halo: '#eef2f4' }); });
+  s.rooms.forEach(r => wallsOf(r).filter(w => w.len * k > 60).forEach(w => { const p = wallLabel(s.rooms, w, 36 / k); text(cmText(w.len), X(p.x), Y(p.y), 28, { align: 'center', color: soft, halo: '#ffffff' }); }));
+  let y = top + planH + 110;
+  text('Размеры в сантиметрах. Длина труб с подъемами к выводам и запасом ' + SCHEME_RESERVE + '%:', pad, y, 28, { color: soft });
+  y += 62;
+  totals.rows.forEach(r => {
+    g.fillStyle = color[r.kind]; g.fillRect(pad, y - 6, 70, 12);
+    text(PIPE_KINDS[r.kind].name + ' ' + r.size, pad + 96, y, 34); text(fmtQty(metersWithReserve(r.mm)) + ' м', pad + 560, y, 34, { bold: true });
+    y += 58;
+  });
+  if (!totals.rows.length) text('Трубы не проведены', pad, y, 34);
+  return new Promise(res => cv.toBlob(res, 'image/png'));
+}
+
+const cmField = (label, val, set, ph) => html`<label class="field"><span class="lbl">${label}</span><input inputMode="decimal" autoComplete="off" value=${val} placeholder=${ph || ''} onChange=${e => set(e.target.value)} /></label>`;
+// Комната: новая или название и размер существующей. У комнаты сложной формы размеры меняются по стенам
+function RoomSheet({ room, name0, onSave, onDelete, onClose }) {
+  const b = room && boundsOf([room]), sized = !room || isRect(room);
+  const [name, setName] = useState(room ? room.name : name0);
+  const [w, setW] = useState(b ? cmText(b.w) : '');
+  const [h, setH] = useState(b ? cmText(b.h) : '');
+  const [err, setErr] = useState('');
+  const v = { name: name.trim(), w: cmParse(w, 60, 2000), h: cmParse(h, 60, 2000) }, ok = v.name && (!sized || (v.w && v.h));
+  return html`<${Sheet} onClose=${onClose} label="Комната">
+    <h3>${room ? 'Комната' : 'Новая комната'}</h3>
+    <form onSubmit=${e => { e.preventDefault(); if (ok) setErr(onSave(v) || ''); }}>
+      <label class="field"><span class="lbl">Название</span><input autoComplete="off" value=${name} onChange=${e => setName(e.target.value)} /></label>
+      <div class="sch-names">${ROOM_NAMES.map(n => html`<button type="button" key=${n} className="chip" onClick=${() => setName(n)}>${n}</button>`)}</div>
+      ${sized ? html`<div class="sch-two">${cmField('Ширина, см', w, setW, '170')}${cmField('Длина, см', h, setH, '240')}</div>`
+        : html`<p class="sub">Размеры этой комнаты меняются по стенам: нажмите на стену.</p>`}
+      ${err ? html`<p class="sch-err" role="alert">${err}</p>` : null}
+      <button type="submit" className="btn primary block" disabled=${!ok}>${room ? 'Сохранить' : 'Добавить'}</button>
+      ${onDelete ? html`<${ConfirmButton} label="Удалить комнату" confirmLabel="Удалить вместе с приборами?" className="btn danger" onConfirm=${onDelete} />` : null}
     </form>
   </${Sheet}>`;
 }
-
-function FixtureSheet({ scheme, f, onSave, onDelete, onClose }) {
-  const t = FIXTURES[f.type], along = f.side === 'top' || f.side === 'bottom';
-  const outs = fixtureOutlets(scheme.room, f).filter(o => o.h != null);
-  const [pos, setPos] = useState(cmText(f.pos));
+// Стена: длина, ниша наружу или выступ внутрь. Выступ от самого угла превращает комнату в Г-образную
+function WallSheet({ scheme, room, wall, onSave, onClose }) {
+  const [len, setLen] = useState(cmText(wall.len));
+  const [cut, setCut] = useState(null);
+  const [from, setFrom] = useState('0');
+  const [width, setWidth] = useState('');
+  const [depth, setDepth] = useState('');
+  const [err, setErr] = useState('');
+  const n = { len: cmParse(len, 5, 2000), from: cmParse(from, 0, 2000), width: cmParse(width, 5, 2000), depth: cmParse(depth, 5, 2000) };
+  const ok = cut ? n.from != null && n.width && n.depth : n.len;
+  const submit = e => {
+    e.preventDefault();
+    if (!ok) return;
+    const next = cut ? notchWall(scheme, room.id, wall.i, n.from, n.width, n.depth, cut === 'in') : resizeWall(scheme, room.id, wall.i, n.len);
+    if (next) onSave(next); else setErr('Не помещается: проверьте размеры и соседние стены');
+  };
+  const pick = v => { setCut(x => (x === v ? null : v)); setErr(''); };
+  return html`<${Sheet} onClose=${onClose} label="Стена">
+    <h3>Стена ${cmText(wall.len)} см</h3>
+    <p class="sub">${room.name}</p>
+    <form onSubmit=${submit}>
+      ${cut ? null : cmField('Длина стены, см', len, setLen)}
+      <div class="sch-two">
+        <button type="button" className="btn" aria-pressed=${cut === 'in'} onClick=${() => pick('in')}>Выступ в комнату</button>
+        <button type="button" className="btn" aria-pressed=${cut === 'out'} onClick=${() => pick('out')}>Ниша в стене</button>
+      </div>
+      ${cut ? html`${cmField(wall.flat ? 'Отступ от левого угла, см' : 'Отступ от верхнего угла, см', from, setFrom)}
+        <div class="sch-two">${cmField('Ширина вдоль стены, см', width, setWidth)}${cmField('Глубина, см', depth, setDepth)}</div>
+        ${cut === 'in' ? html`<p class="sub">Выступ от самого угла делает комнату Г-образной.</p>` : null}` : null}
+      ${err ? html`<p class="sch-err" role="alert">${err}</p>` : null}
+      <button type="submit" className="btn primary block" disabled=${!ok}>${cut ? 'Добавить' : 'Сохранить'}</button>
+    </form>
+  </${Sheet}>`;
+}
+function RunSheet({ run, gap, onSave, onClose }) {
+  const [water, setWater] = useState(cmText(run.water));
+  const [sewer, setSewer] = useState(cmText(run.sewer));
+  const [wall, setWall] = useState(cmText(gap));
+  const v = { water: cmParse(water, 0, 400), sewer: cmParse(sewer, 0, 400), gap: cmParse(wall, 1, 100) }, ok = Object.keys(v).every(k => v[k] != null);
+  return html`<${Sheet} onClose=${onClose} label="Высота труб и стены">
+    <h3>Высота труб и стены</h3>
+    <form onSubmit=${e => { e.preventDefault(); if (ok) onSave({ run: { water: v.water, sewer: v.sewer }, gap: v.gap }); }}>
+      <p class="sub">На какой высоте от пола идут трубы. Нужно, чтобы посчитать подъемы к выводам.</p>
+      <div class="sch-two">${cmField('Вода, см', water, setWater)}${cmField('Канализация, см', sewer, setSewer)}</div>
+      ${cmField('Толщина стен между комнатами, см', wall, setWall)}
+      <button type="submit" className="btn primary block" disabled=${!ok}>Сохранить</button>
+    </form>
+  </${Sheet}>`;
+}
+function FixtureSheet({ wall, f, onSave, onDelete, onClose }) {
+  const t = FIXTURES[f.type], outs = fixtureOutlets(f).filter(o => o.h != null);
+  const [pos, setPos] = useState(cmText((wall.flat ? f.x : f.y) - wall.lo));
   const [flip, setFlip] = useState(!!f.flip);
   const [hs, setHs] = useState(() => outs.reduce((a, o) => Object.assign(a, { [o.kind]: cmText(o.h) }), {}));
-  const p = cmParse(pos, 0, 1500), heights = {};
+  const p = cmParse(pos, 0, 2000), heights = {};
   outs.forEach(o => { heights[o.kind] = cmParse(hs[o.kind], 0, 400); });
   const ok = p != null && outs.every(o => heights[o.kind] != null);
+  const save = e => { e.preventDefault(); if (ok) onSave(Object.assign(seatOnWall(wall, f.type, wall.flat ? { x: wall.lo + p } : { y: wall.lo + p }, false), { flip, h: heights })); };
   return html`<${Sheet} onClose=${onClose} label=${t.name}>
     <h3>${t.name}</h3>
-    <form onSubmit=${e => { e.preventDefault(); if (ok) onSave({ pos: p, flip, h: heights }); }}>
-      <label class="field"><span class="lbl">${along ? 'От левой стены до середины, см' : 'От верхней стены до середины, см'}</span>
-        <input inputMode="decimal" autoComplete="off" value=${pos} onChange=${e => setPos(e.target.value)} /></label>
+    <form onSubmit=${save}>
+      ${cmField(wall.flat ? 'От левого угла стены до середины, см' : 'От верхнего угла стены до середины, см', pos, setPos)}
       ${outs.length ? html`<div class="field"><span class="lbl">Высота выводов от пола, см</span>
         <div class="sch-two">${outs.map(o => html`<label key=${o.kind} class=${'field sch-h ' + o.kind}><span>${PIPE_KINDS[o.kind].name}</span>
           <input inputMode="decimal" autoComplete="off" value=${hs[o.kind]} onChange=${e => setHs(x => Object.assign({}, x, { [o.kind]: e.target.value }))} /></label>`)}</div></div>` : null}
@@ -619,18 +740,20 @@ function FixtureSheet({ scheme, f, onSave, onDelete, onClose }) {
   </${Sheet}>`;
 }
 
-function SchemeScreen({ job, onChange, onClose }) {
-  const s = job.scheme || null;
+function SchemeScreen({ job, onChange, onClose, onPicture }) {
+  const s = useMemo(() => migrateScheme(job.scheme) || emptyScheme(), [job.scheme]);
+  const empty = !s.rooms.length;
   const box = useRef(null), svg = useRef(null), past = useRef([]);
   const [size, setSize] = useState({ w: 0, h: 0 });
-  const [tool, setTool] = useState('hand'); // hand, вид трубы или place:<тип прибора>
+  const [view, setView] = useState(null); // масштаб и сдвиг после приближения; null — весь план
+  const [tool, setTool] = useState('hand'); // hand, rooms, вид трубы или place:<тип прибора>
   const [sizes, setSizes] = useState(() => KINDS.reduce((a, k) => Object.assign(a, { [k]: PIPE_KINDS[k].sizes[0] }), {}));
   const [draw, setDraw] = useState(null); // труба, которую ведут: шаги — точки после каждого касания
   const [cur, setCur] = useState(null); // куда встанет точка или прибор, пока палец на экране
-  const [drag, setDrag] = useState(null);
-  const [win, setWin] = useState(s ? null : { type: 'room' });
-  const press = useRef(null);
+  const [live, setLive] = useState(null); // схема, пока тянут прибор, стену или комнату: { scheme, hint }
+  const [win, setWin] = useState(empty ? { type: 'room' } : null);
   const [undoN, setUndoN] = useState(0);
+  const touches = useRef(new Map()), press = useRef(null), pinch = useRef(null);
 
   useEffect(() => {
     const fit = () => setSize({ w: box.current.clientWidth, h: box.current.clientHeight });
@@ -640,14 +763,14 @@ function SchemeScreen({ job, onChange, onClose }) {
     return () => ro.disconnect();
   }, []);
   // «Назад»: сначала закрывается окно, потом сама схема. У каждого свой уровень — своя запись в истории
-  const closeWin = () => { setWin(null); if (!s) onClose(); };
+  const closeWin = () => { setWin(null); if (empty) onClose(); };
   const closers = useRef(null);
   closers.current = { win: closeWin, scheme: onClose };
   useEffect(() => { Platform.setBackHandler(() => closers.current.scheme()); return () => Platform.setBackHandler(null); }, []);
   useEffect(() => { Platform.setBackHandler(win ? () => closers.current.win() : null, 1); }, [!!win]);
 
-  const commit = next => { if (s) past.current.push(s); setUndoN(past.current.length); onChange(next); };
-  const isPipe = KINDS.includes(tool);
+  const commit = next => { if (!empty) past.current.push(s); setUndoN(past.current.length); onChange(next); };
+  const isPipe = KINDS.includes(tool), placing = tool.startsWith('place:') ? tool.slice(6) : null, inRooms = tool === 'rooms';
   const pts = draw ? draw.steps[draw.steps.length - 1] : null;
   const last = pts && pts[pts.length - 1];
   const finish = (d = draw) => {
@@ -663,152 +786,209 @@ function SchemeScreen({ job, onChange, onClose }) {
     if (prev) onChange(prev);
   };
 
-  const room = s ? s.room : { w: 2400, h: 1800 };
-  const M = 30, k = Math.max(.01, Math.min((size.w - 2 * M) / room.w, (size.h - 2 * M) / room.h));
-  const ox = (size.w - room.w * k) / 2, oy = (size.h - room.h * k) / 2;
+  // Масштаб считается по сохраненной схеме: пока стену или комнату тянут, план не прыгает
+  const M = 34, b = empty ? { x: 0, y: 0, w: 1700, h: 2400 } : boundsOf(s.rooms);
+  const fitK = Math.max(.005, Math.min((size.w - 2 * M) / b.w, (size.h - 2 * M) / b.h));
+  const { k, ox, oy } = view || { k: fitK, ox: (size.w - b.w * fitK) / 2 - b.x * fitK, oy: (size.h - b.h * fitK) / 2 - b.y * fitK };
   const X = x => ox + x * k, Y = y => oy + y * k;
-  const tol = 24 / k; // радиус прилипания — 24 px на экране, при любом размере комнаты
-  const at = e => { const r = svg.current.getBoundingClientRect(); return { x: Math.max(0, Math.min(room.w, (e.clientX - r.left - ox) / k)), y: Math.max(0, Math.min(room.h, (e.clientY - r.top - oy) / k)) }; };
-  const inside = (f, p) => {
-    const t = FIXTURES[f.type], a = f.side === 'top' || f.side === 'bottom' ? p.x : p.y;
-    const deep = { top: p.y, bottom: room.h - p.y, left: p.x, right: room.w - p.x }[f.side];
-    return Math.abs(a - f.pos) <= t.w / 2 && deep <= t.d;
+  const zoomTo = (from, k2, at0, at1) => {
+    const nk = Math.max(fitK * .8, Math.min(Math.max(fitK * 8, .6), k2));
+    setView({ k: nk, ox: at1.x - (at0.x - from.ox) / from.k * nk, oy: at1.y - (at0.y - from.oy) / from.k * nk });
+  };
+  const wheel = useRef(null);
+  wheel.current = e => {
+    e.preventDefault();
+    const r = svg.current.getBoundingClientRect(), p = { x: e.clientX - r.left, y: e.clientY - r.top };
+    zoomTo({ k, ox, oy }, k * Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .0015)), p, p);
+  };
+  useEffect(() => { const f = e => wheel.current(e), el = svg.current; el.addEventListener('wheel', f, { passive: false }); return () => el.removeEventListener('wheel', f); }, []);
+
+  const tol = 24 / k; // радиус прилипания — 24 px на экране: чем ближе план, тем точнее
+  const px = e => { const r = svg.current.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const mm = p => ({ x: (p.x - ox) / k, y: (p.y - oy) / k });
+  const inFixture = (f, p) => {
+    const o = fixturePoint(f, 0, 0), u = fixturePoint(f, 1, 0), v = fixturePoint(f, 0, 1), dx = p.x - o.x, dy = p.y - o.y;
+    const du = dx * (u.x - o.x) + dy * (u.y - o.y), dv = dx * (v.x - o.x) + dy * (v.y - o.y);
+    return Math.abs(du) <= FIXTURES[f.type].w / 2 && dv >= 0 && dv <= FIXTURES[f.type].d;
   };
   const hitPipe = p => s.pipes.map(q => ({ q, d: Math.min.apply(null, segsOf(q.pts).map(g => { const n = nearestOnSeg(p, g); return Math.hypot(n.x - p.x, n.y - p.y); })) }))
-    .filter(h => h.d <= 16 / k).sort((a, b) => a.d - b.d)[0];
-  const preview = p => (isPipe ? snapPoint(s, tool, p, last, tol) : Object.assign({ type: tool.slice(6) }, placeFixture(room, tool.slice(6), p.x, p.y)));
+    .filter(h => h.d <= 16 / k).sort((a, c) => a.d - c.d)[0];
+  const hitWall = p => s.rooms.reduce((a, r) => a.concat(wallsOf(r).map(w => ({ room: r, w, d: wallDist(p, w) }))), []).filter(h => h.d <= 16 / k).sort((a, c) => a.d - c.d)[0];
+  const preview = p => (isPipe ? snapPoint(s, tool, p, last, tol) : Object.assign({ type: placing }, placeFixture(s.rooms, placing, p)));
+  const posHint = (rooms, f) => { const w = wallOf(rooms.find(r => r.id === f.room), f); return FIXTURES[f.type].name + ': ' + cmText((w.flat ? f.x : f.y) - w.lo) + ' см от ' + (w.flat ? 'левого' : 'верхнего') + ' угла до середины'; };
 
+  const cancelPress = () => { press.current = null; setCur(null); setLive(null); };
   const onDown = e => {
-    if (!s || !e.isPrimary) return;
+    if (empty || (e.pointerType === 'mouse' && e.button)) return;
     svg.current.setPointerCapture(e.pointerId);
-    const p = at(e);
-    press.current = { p, moved: false };
-    if (tool !== 'hand') { setCur(preview(p)); return; }
-    const pipe = hitPipe(p), f = s.fixtures.slice().reverse().find(q => inside(q, p));
-    press.current.f = f;
-    // На приборе труба выбирается, только если попали точно в нее
-    press.current.pipe = pipe && (!f || pipe.d <= 8 / k) ? pipe.q : null;
-    if (f) press.current.grab = (f.side === 'top' || f.side === 'bottom' ? p.x : p.y) - f.pos;
-  };
-  const onMove = e => {
-    if (!s || !e.isPrimary) return;
-    const p = at(e), pr = press.current;
-    if (tool !== 'hand') { if (pr || e.pointerType === 'mouse') setCur(preview(p)); return; }
-    if (!pr || !pr.f) return;
-    if (!pr.moved && Math.hypot(p.x - pr.p.x, p.y - pr.p.y) * k < 8) return;
-    pr.moved = true;
-    const to = placeFixture(room, pr.f.type, p.x, p.y);
-    // За какое место взяли прибор, за то и тянем; у новой стены — за середину
-    if (to.side === pr.f.side) to.pos = cornerPos(room, pr.f.type, to.side, (to.side === 'top' || to.side === 'bottom' ? p.x : p.y) - pr.grab);
-    setDrag(Object.assign({ id: pr.f.id }, to));
-  };
-  const onUp = e => {
-    const pr = press.current;
-    press.current = null;
-    if (!s || !pr) return;
-    const p = at(e);
-    if (tool === 'hand') {
-      if (drag) { commit(updateFixture(s, drag.id, { side: drag.side, pos: drag.pos })); setDrag(null); }
-      else if (pr.pipe) setWin({ type: 'pipe', id: pr.pipe.id });
-      else if (pr.f) setWin({ type: 'fixture', id: pr.f.id });
+    touches.current.set(e.pointerId, px(e));
+    // Второй палец: начатое касание отменяется, дальше только масштаб и сдвиг, пока не поднимут оба
+    if (touches.current.size === 2) {
+      cancelPress();
+      const [p, q] = Array.from(touches.current.values());
+      pinch.current = { from: { k, ox, oy }, d: Math.max(20, Math.hypot(p.x - q.x, p.y - q.y)), mid: { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 } };
       return;
     }
-    const c = preview(p);
+    if (pinch.current || touches.current.size > 2) return;
+    const at = px(e), p = mm(at), pr = { at, p, from: { k, ox, oy } };
+    press.current = pr;
+    if (isPipe || placing) { setCur(preview(p)); return; }
+    if (inRooms) {
+      const h = hitWall(p);
+      pr.wall = h; pr.room = h ? h.room : s.rooms.find(r => inRoom(r, p));
+      return;
+    }
+    const pipe = hitPipe(p);
+    pr.f = s.fixtures.slice().reverse().find(q => inFixture(q, p));
+    // На приборе труба выбирается, только если попали точно в нее
+    pr.pipe = pipe && (!pr.f || pipe.d <= 8 / k) ? pipe.q : null;
+  };
+  const onMove = e => {
+    if (empty) return;
+    const at = px(e), pr = press.current;
+    if (touches.current.has(e.pointerId)) touches.current.set(e.pointerId, at);
+    if (pinch.current) {
+      if (touches.current.size < 2) return;
+      const [p, q] = Array.from(touches.current.values()), g = pinch.current;
+      zoomTo(g.from, g.from.k * Math.hypot(p.x - q.x, p.y - q.y) / g.d, g.mid, { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 });
+      return;
+    }
+    const p = mm(at);
+    if (isPipe || placing) { if (pr || e.pointerType === 'mouse') setCur(preview(p)); return; }
+    if (!pr || (!pr.moved && Math.hypot(at.x - pr.at.x, at.y - pr.at.y) < 8)) return;
+    pr.moved = true;
+    const dx = p.x - pr.p.x, dy = p.y - pr.p.y;
+    if (pr.f) {
+      // Тянем за то место, за которое взяли
+      const to = placeFixture(s.rooms, pr.f.type, { x: pr.f.x + dx, y: pr.f.y + dy }), near = placeFixture(s.rooms, pr.f.type, p);
+      const put = to.side === pr.f.side && to.room === near.room && near.side === to.side ? to : near, next = updateFixture(s, pr.f.id, put);
+      setLive({ scheme: next, hint: posHint(next.rooms, next.fixtures.find(f => f.id === pr.f.id)) });
+    } else if (pr.wall) {
+      const w = pr.wall.w, id = pr.room.id, to = snapWallAt(s, id, w, w.at + (w.flat ? dy : dx), 12 / k, true), next = shiftWall(s, id, w.i, to - w.at);
+      if (next) setLive({ scheme: next, hint: 'Стена сдвинута на ' + cmText(Math.abs(to - w.at)) + ' см' });
+      else setLive(l => l && Object.assign({}, l, { hint: 'Дальше нельзя: мешает другая стена' }));
+    } else if (inRooms && pr.room) {
+      const d = snapRoom(s, pr.room.id, dx, dy, 14 / k), next = moveRoom(s, pr.room.id, d.dx, d.dy);
+      if (next) setLive({ scheme: next, hint: pr.room.name + ': отпустите, где нужно' });
+      else setLive(l => ({ scheme: l ? l.scheme : s, hint: 'Здесь комнаты накладываются' }));
+    } else setView({ k: pr.from.k, ox: pr.from.ox + at.x - pr.at.x, oy: pr.from.oy + at.y - pr.at.y });
+  };
+  const onUp = e => {
+    touches.current.delete(e.pointerId);
+    if (pinch.current) { if (!touches.current.size) pinch.current = null; return; }
+    const pr = press.current;
+    press.current = null;
+    if (empty || !pr) return;
+    if (live) { if (live.scheme !== s) commit(live.scheme); setLive(null); return; }
+    if (pr.moved) return;
+    if (inRooms) { if (pr.wall) setWin({ type: 'wall', room: pr.room.id, i: pr.wall.w.i }); else if (pr.room) setWin({ type: 'room', id: pr.room.id }); return; }
+    if (!isPipe && !placing) { if (pr.pipe) setWin({ type: 'pipe', id: pr.pipe.id }); else if (pr.f) setWin({ type: 'fixture', id: pr.f.id }); return; }
+    const c = preview(mm(px(e)));
     setCur(null);
-    if (!isPipe) {
-      commit(Object.assign({}, s, { fixtures: s.fixtures.concat({ id: uid(), type: c.type, side: c.side, pos: c.pos }) }));
+    if (placing) {
+      commit(Object.assign({}, s, { fixtures: s.fixtures.concat(Object.assign({ id: uid() }, c)) }));
       setTool('hand');
       return;
     }
     const q = { x: c.x, y: c.y };
     if (!draw) { setDraw({ kind: tool, size: sizes[tool], steps: [[q]] }); return; }
     if (q.x === last.x && q.y === last.y) return;
-    const next = Object.assign({}, draw, { steps: draw.steps.concat([pts.concat(routePipe(room, last, q))]) });
+    const next = Object.assign({}, draw, { steps: draw.steps.concat([pts.concat(routePipe(s.rooms, last, q))]) });
     // Дошли до вывода или до другой трубы — труба готова
     if (c.on !== 'free') finish(next); else setDraw(next);
   };
-  const onCancel = () => { press.current = null; setCur(null); setDrag(null); };
+  const onCancel = e => { touches.current.delete(e.pointerId); if (!touches.current.size) pinch.current = null; cancelPress(); };
+  // Окно открывается по отрыву пальца. Без preventDefault телефон следом пришлет клик в то же место — уже по окну
+  const noClick = e => { if (e.cancelable) e.preventDefault(); };
 
-  const view = s && drag ? updateFixture(s, drag.id, { side: drag.side, pos: drag.pos }) : s;
-  const totals = useMemo(() => (view ? schemeTotals(view) : { rows: [], missing: [] }), [view]);
+  const v = live ? live.scheme : s;
+  const totals = useMemo(() => schemeTotals(v), [v]);
   // Вывод закрашен, если к нему подошла труба (у стояка — если от него хоть одна идет)
-  const joined = o => (o.h != null ? !totals.missing.some(m => m.f === o.f && m.kind === o.kind) : view.pipes.some(p => p.kind === o.kind && p.pts.some(q => q.x === o.x && q.y === o.y)));
-  const route = cur && isPipe && last ? [last].concat(routePipe(room, last, cur)) : null;
-  const sel = win && win.type === 'pipe' && s ? s.pipes.find(p => p.id === win.id) : null;
-  const selF = win && win.type === 'fixture' && s ? s.fixtures.find(f => f.id === win.id) : null;
+  const joined = o => (o.h != null ? !totals.missing.some(m => m.f === o.f && m.kind === o.kind) : v.pipes.some(p => p.kind === o.kind && p.pts.some(q => q.x === o.x && q.y === o.y)));
+  const route = cur && isPipe && last ? [last].concat(routePipe(s.rooms, last, cur)) : null;
+  const of = (type, list) => (win && win.type === type ? list.find(q => q.id === win.id) : null);
+  const sel = of('pipe', s.pipes), selF = of('fixture', s.fixtures), selRoom = of('room', s.rooms);
+  const wallRoom = win && win.type === 'wall' ? s.rooms.find(r => r.id === win.room) : null, selWall = wallRoom && wallsOf(wallRoom)[win.i];
   const path = list => list.map((p, i) => (i ? 'L' : 'M') + X(p.x).toFixed(1) + ' ' + Y(p.y).toFixed(1)).join('');
   const labels = list => segsOf(list).filter(g => segLen(g) * k > 34).map((g, i) => html`<text key=${i} class="sch-len" x=${X((g[0].x + g[1].x) / 2)} y=${Y((g[0].y + g[1].y) / 2) + (g[0].y === g[1].y ? 18 : 4)}>${mText(segLen(g))}</text>`);
-  const dragF = drag && view.fixtures.find(f => f.id === drag.id);
-  const posText = f => (f.side === 'top' || f.side === 'bottom' ? 'От левой стены ' : 'От верхней стены ') + cmText(f.pos) + ' см до середины';
-  const hint = !s ? '' : dragF ? posText(dragF)
-    : cur && !isPipe ? FIXTURES[cur.type].name + '. ' + posText(cur)
+  const hint = empty ? '' : live ? live.hint
+    : cur && placing ? posHint(s.rooms, cur)
     : route ? 'Участок ' + mText(pipeLen(route)) + (cur.on === 'outlet' ? ', до вывода' : cur.on === 'pipe' ? ', врезка в трубу' : '')
     : cur ? { outlet: 'Начало от вывода', pipe: 'Начало от трубы: врезка', free: 'Начало с этого места' }[cur.on]
     : draw ? 'Теперь поворот или конец трубы. Закончить на свободном месте - «Готово»'
     : isPipe ? 'Коснитесь места, откуда идет труба: стояк, вывод прибора или другая труба'
-    : tool !== 'hand' ? FIXTURES[tool.slice(6)].name + ': коснитесь нужной стены'
+    : placing ? FIXTURES[placing].name + ': коснитесь нужной стены'
+    : inRooms ? 'Нажмите на стену или комнату, чтобы изменить. Их можно и тянуть'
     : !s.fixtures.length ? 'Сначала поставьте стояк и приборы, потом проведите трубы'
-    : 'Прибор можно перетащить. Нажмите на прибор или трубу, чтобы изменить';
-
-  const drawFixture = (f, ghost) => {
-    const t = FIXTURES[f.type], c = fixtureMatrix(room, f);
-    return html`<g key=${f.id || 'ghost'} class=${'sch-f' + (ghost ? ' ghost' : '')}>
-      <g transform=${`translate(${ox} ${oy}) scale(${k}) matrix(${c.join(' ')})`}><rect class="body" x=${-t.w / 2} y="0" width=${t.w} height=${t.d} rx="40"/>${FIXTURE_ART[f.type](t)}</g></g>`;
-  };
-  // Подписи — поверх труб, в глубине прибора, чтобы не закрывать выводы у стены
-  const fixtureName = f => {
-    const t = FIXTURES[f.type], c = fixtureMatrix(room, f), v = t.d * .7;
-    return html`<text key=${'t' + f.id} class="sch-name" x=${X(c[2] * v + c[4])} y=${Y(c[3] * v + c[5]) + 4}>${t.name}</text>`;
-  };
-  // Окно открывается по отрыву пальца. Без preventDefault телефон следом пришлет клик в то же место — уже по окну
-  const noClick = e => { if (e.cancelable) e.preventDefault(); };
+    : 'Нажмите на прибор или трубу, чтобы изменить. Двумя пальцами - приблизить';
+  const drawFixture = (f, ghost) => html`<g key=${f.id || 'ghost'} class=${'sch-f' + (ghost ? ' ghost' : '')} transform=${`translate(${ox} ${oy}) scale(${k}) matrix(${fixtureMatrix(f).join(' ')})`}>
+    ${fixtureShapes(f.type).map((q, i) => (q[0] === 'r' ? html`<rect key=${i} class=${i ? '' : 'body'} x=${q[1]} y=${q[2]} width=${q[3]} height=${q[4]} rx=${q[5]}/>` : html`<ellipse key=${i} cx=${q[1]} cy=${q[2]} rx=${q[3]} ry=${q[4]}/>`))}</g>`;
+  const place = (p, cls, text, key) => html`<text key=${key} class=${cls} x=${X(p.x)} y=${Y(p.y) + 4}>${text}</text>`;
+  const addName = ROOM_NAMES.find(n => !s.rooms.some(r => r.name === n)) || 'Комната';
+  const picture = async () => { if (draw) finish(); onPicture(await schemePicture(job, s)); };
   return html`<div class="scheme" role="dialog" aria-label="Схема разводки">
     <header class="sch-top">
       <button type="button" className="help-btn" aria-label="Закрыть схему" onClick=${onClose}>‹</button>
       <div class="sch-title"><b>Схема разводки</b><span>${job.name}</span></div>
-      ${s ? html`<button type="button" className="btn sch-room" onClick=${() => setWin({ type: 'room' })}>${cmText(room.w)} × ${cmText(room.h)} см</button>` : null}
+      <button type="button" className="btn sch-send" disabled=${empty} onClick=${picture}>Отправить</button>
     </header>
-    <p class=${'sch-hint' + (cur || drag ? ' live' : '')} aria-live="polite">${hint}</p>
+    <p class=${'sch-hint' + (cur || live ? ' live' : '')} aria-live="polite">${hint}</p>
     <div class="sch-box" ref=${box}>
       <svg ref=${svg} width=${size.w} height=${size.h} onPointerDown=${onDown} onPointerMove=${onMove} onPointerUp=${onUp} onPointerCancel=${onCancel} onTouchEnd=${noClick} onPointerLeave=${() => { if (!press.current) setCur(null); }}>
-        ${view && size.w ? html`
-          <rect class="sch-walls" x=${ox} y=${oy} width=${room.w * k} height=${room.h * k}/>
-          <text class="sch-dim" x=${X(room.w / 2)} y=${oy - 10}>${cmText(room.w)} см</text>
-          <text class="sch-dim" transform=${`translate(${X(room.w) + 18} ${Y(room.h / 2)}) rotate(90)`}>${cmText(room.h)} см</text>
-          ${view.fixtures.map(f => drawFixture(f))}
-          ${view.pipes.map(p => html`<path key=${p.id} class=${'sch-p ' + p.kind + (p.size === 'Ø110' ? ' wide' : '') + (sel === p ? ' sel' : '') + (isPipe && tool !== p.kind ? ' dim' : '')} d=${path(p.pts)}/>`)}
-          ${schemeOutlets(view).map(o => html`<circle key=${o.f + o.kind} class=${'sch-o ' + o.kind + (joined(o) ? ' on' : '') + (isPipe && tool !== o.kind ? ' dim' : '')} cx=${X(o.x)} cy=${Y(o.y)} r=${isPipe && tool === o.kind ? 8 : 4.5}/>`)}
-          ${view.fixtures.map(fixtureName)}
+        ${!empty && size.w ? html`
+          ${v.rooms.map(r => html`<path key=${r.id} class=${'sch-walls' + (selRoom === r ? ' sel' : '')} d=${path(r.pts) + 'Z'}/>`)}
+          ${selWall ? html`<path class="sch-wall-sel" d=${path([selWall.a, selWall.b])}/>` : null}
+          ${v.fixtures.map(f => drawFixture(f))}
+          <g class=${inRooms ? 'sch-faint' : ''}>
+          ${v.pipes.map(p => html`<path key=${p.id} class=${'sch-p ' + p.kind + (p.size === 'Ø110' ? ' wide' : '') + (sel === p ? ' sel' : '') + (isPipe && tool !== p.kind ? ' dim' : '')} d=${path(p.pts)}/>`)}
+          ${schemeOutlets(v).map(o => html`<circle key=${o.f + o.kind} class=${'sch-o ' + o.kind + (joined(o) ? ' on' : '') + (isPipe && tool !== o.kind ? ' dim' : '')} cx=${X(o.x)} cy=${Y(o.y)} r=${isPipe && tool === o.kind ? 8 : 4.5}/>`)}
+          </g>
+          ${v.rooms.map(r => (v.rooms.length > 1 || inRooms ? place(roomCenter(r, v), 'sch-room-name', r.name, r.id) : null))}
+          ${v.fixtures.filter(f => FIXTURES[f.type].w * k > 30).map(f => place(fixturePoint(f, 0, FIXTURES[f.type].d * .7), 'sch-name', FIXTURES[f.type].name, f.id))}
+          ${inRooms || (v.rooms.length === 1 && isRect(v.rooms[0])) ? v.rooms.map(r => wallsOf(r).filter(w => w.len * k > 24 && (inRooms || w.side === 'top' || w.side === 'left')).map(w => place(wallLabel(v.rooms, w, 17 / k), 'sch-dim', cmText(w.len), r.id + w.i))) : null}
           ${sel ? labels(sel.pts) : null}
           ${pts ? html`<path class=${'sch-p now ' + draw.kind} d=${path(pts)}/>${pts.map((p, i) => html`<circle key=${i} class=${'sch-o on ' + draw.kind} cx=${X(p.x)} cy=${Y(p.y)} r="5"/>`)}${labels(pts)}` : null}
           ${route ? html`<path class=${'sch-p next ' + tool} d=${path(route)}/>` : null}
-          ${cur && isPipe ? html`<path class="sch-cross" d=${`M${ox} ${Y(cur.y)}H${X(room.w)}M${X(cur.x)} ${oy}V${Y(room.h)}`}/><circle class=${'sch-aim ' + tool + (cur.on !== 'free' ? ' hit' : '')} cx=${X(cur.x)} cy=${Y(cur.y)} r="13"/>` : null}
-          ${cur && !isPipe ? drawFixture(cur, true) : null}` : null}
+          ${cur && isPipe ? html`<path class="sch-cross" d=${`M0 ${Y(cur.y)}H${size.w}M${X(cur.x)} 0V${size.h}`}/><circle class=${'sch-aim ' + tool + (cur.on !== 'free' ? ' hit' : '')} cx=${X(cur.x)} cy=${Y(cur.y)} r="13"/>` : null}
+          ${cur && placing ? drawFixture(cur, true) : null}` : null}
       </svg>
+      ${view && !empty ? html`<button type="button" className="btn sch-fit" onClick=${() => setView(null)}>Весь план</button>` : null}
     </div>
-    ${s ? html`<div class="sch-bottom">
+    ${empty ? null : html`<div class="sch-bottom">
       <button type="button" className="sch-sum" onClick=${() => setWin({ type: 'totals' })}>
         ${totals.rows.length ? totals.rows.map(r => html`<span key=${r.kind + r.size} class=${r.kind}>${r.size} <b>${fmtQty(metersWithReserve(r.mm))} м</b></span>`) : html`<span>Труб пока нет</span>`}
         ${totals.missing.length ? html`<span class="miss">Не подключено: ${totals.missing.length}</span>` : null}
       </button>
       ${isPipe ? html`<div class="sch-row sizes">${PIPE_KINDS[tool].sizes.map(z => html`<button type="button" key=${z} className="size" aria-pressed=${sizes[tool] === z}
         onClick=${() => { setSizes(x => Object.assign({}, x, { [tool]: z })); if (draw) setDraw(Object.assign({}, draw, { size: z })); }}>${z}</button>`)}</div>` : null}
-      <div class="sch-row">${KINDS.map(q => html`<button type="button" key=${q} className=${'btn sch-kind ' + q} aria-pressed=${tool === q} onClick=${() => pickTool(q)}>${PIPE_KINDS[q].name}</button>`)}</div>
+      ${inRooms ? html`<div class="sch-row">
+        <button type="button" className="btn" onClick=${() => setWin({ type: 'room' })}>+ Комната</button>
+        <button type="button" className="btn" onClick=${() => setWin({ type: 'run' })}>Высота труб и стены</button></div>`
+      : html`<div class="sch-row">${KINDS.map(q => html`<button type="button" key=${q} className=${'btn sch-kind ' + q} aria-pressed=${tool === q} onClick=${() => pickTool(q)}>${PIPE_KINDS[q].name}</button>`)}</div>`}
       <div class="sch-row">
+        <button type="button" className="btn" aria-pressed=${inRooms} onClick=${() => pickTool('rooms')}>Комнаты</button>
         <button type="button" className="btn" onClick=${() => { if (draw) finish(); setTool('hand'); setWin({ type: 'add' }); }}>+ Прибор</button>
         <button type="button" className="btn" disabled=${!draw && !undoN} onClick=${undo}>Отменить</button>
-        <button type="button" className="btn primary" disabled=${!isPipe} onClick=${() => { finish(); setTool('hand'); }}>Готово</button>
+        <button type="button" className="btn primary" disabled=${!isPipe && !inRooms} onClick=${() => { finish(); setTool('hand'); }}>Готово</button>
       </div>
-    </div>` : null}
+    </div>`}
 
-    ${win && win.type === 'room' ? html`<${RoomSheet} scheme=${s} onClose=${closeWin} onSave=${v => {
-      const next = s ? resizeRoom(s, v.w, v.h) : emptyScheme(v.w, v.h);
-      commit(Object.assign({}, next, { run: { water: v.water, sewer: v.sewer } })); setWin(null); }} />` : null}
+    ${win && win.type === 'room' && (!win.id || selRoom) ? html`<${RoomSheet} key=${win.id || 'new'} room=${selRoom} name0=${addName} onClose=${closeWin}
+      onSave=${q => {
+        if (!selRoom) { commit(addRoom(s, uid(), q.name, q.w, q.h)); setView(null); if (!empty) setTool('rooms'); setWin(null); return ''; }
+        let next = Object.assign({}, s, { rooms: s.rooms.map(r => (r === selRoom ? Object.assign({}, r, { name: q.name }) : r)) });
+        if (isRect(selRoom)) next = resizeWall(next, selRoom.id, 0, q.w) || null;
+        if (next && isRect(selRoom)) next = resizeWall(next, selRoom.id, 1, q.h);
+        if (!next) return 'Не помещается: мешает соседняя комната. Сначала отодвиньте ее';
+        commit(next); setWin(null); return ''; }}
+      onDelete=${selRoom && s.rooms.length > 1 ? () => { commit(removeRoom(s, selRoom.id)); setView(null); setWin(null); } : null} />` : null}
+    ${selWall ? html`<${WallSheet} scheme=${s} room=${wallRoom} wall=${selWall} onClose=${closeWin} onSave=${next => { commit(next); setWin(null); }} />` : null}
+    ${win && win.type === 'run' ? html`<${RunSheet} run=${s.run} gap=${s.gap} onClose=${closeWin} onSave=${q => { commit(Object.assign({}, s, q)); setWin(null); }} />` : null}
     ${win && win.type === 'add' ? html`<${Sheet} onClose=${closeWin} label="Что поставить">
       <h3>Что поставить</h3>
       <div class="sch-add">${Object.keys(FIXTURES).map(t => html`<button type="button" key=${t} className="btn" onClick=${() => { setWin(null); setTool('place:' + t); }}>${FIXTURES[t].name}</button>`)}</div>
     </${Sheet}>` : null}
-    ${selF ? html`<${FixtureSheet} key=${selF.id} scheme=${s} f=${selF} onClose=${closeWin}
+    ${selF ? html`<${FixtureSheet} key=${selF.id} f=${selF} wall=${wallOf(s.rooms.find(r => r.id === selF.room), selF)} onClose=${closeWin}
       onSave=${patch => { commit(updateFixture(s, selF.id, patch)); setWin(null); }}
       onDelete=${() => { commit(Object.assign({}, s, { fixtures: s.fixtures.filter(f => f.id !== selF.id) })); setWin(null); }} />` : null}
     ${sel ? html`<${Sheet} onClose=${closeWin} label="Труба">
@@ -1361,7 +1541,8 @@ function App() {
         ${listCount ? html`<span class="cnt">${listCount}</span>` : null}</button>
     </div></nav>` : null}
     ${schemeOpen && job ? html`<${SchemeScreen} key=${job.id} job=${job} onClose=${() => setSchemeOpen(false)}
-      onChange=${scheme => updateJob(job.id, j => Object.assign({}, j, { scheme }))} />` : null}
+      onChange=${scheme => updateJob(job.id, j => Object.assign({}, j, { scheme }))}
+      onPicture=${blob => offerFile(blob, safeName('Схема - ' + job.name) + '.png', 'Схема разводки', 'Схема сохранена в «Загрузки»')} />` : null}
     ${bday ? html`<${Birthday} onDone=${() => setBday(false)} />` : null}
 
     ${sheet && sheet.type === 'qty' && job ? html`<${QtySheet} key=${sheet.part.id + (sheet.size || '')} part=${sheet.part} job=${job} lockedSize=${sheet.size} readOnly=${false}
