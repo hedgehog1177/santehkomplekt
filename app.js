@@ -639,11 +639,12 @@ function SchemeScreen({ job, onChange, onClose }) {
     ro.observe(box.current);
     return () => ro.disconnect();
   }, []);
-  // «Назад»: сначала закрывается окно, потом сама схема
+  // «Назад»: сначала закрывается окно, потом сама схема. У каждого свой уровень — своя запись в истории
   const closeWin = () => { setWin(null); if (!s) onClose(); };
-  const back = useRef(null);
-  back.current = win ? closeWin : onClose;
-  useEffect(() => { Platform.setBackHandler(() => back.current()); }, [!!win]);
+  const closers = useRef(null);
+  closers.current = { win: closeWin, scheme: onClose };
+  useEffect(() => { Platform.setBackHandler(() => closers.current.scheme()); return () => Platform.setBackHandler(null); }, []);
+  useEffect(() => { Platform.setBackHandler(win ? () => closers.current.win() : null, 1); }, [!!win]);
 
   const commit = next => { if (s) past.current.push(s); setUndoN(past.current.length); onChange(next); };
   const isPipe = KINDS.includes(tool);
@@ -759,6 +760,8 @@ function SchemeScreen({ job, onChange, onClose }) {
     const t = FIXTURES[f.type], c = fixtureMatrix(room, f), v = t.d * .7;
     return html`<text key=${'t' + f.id} class="sch-name" x=${X(c[2] * v + c[4])} y=${Y(c[3] * v + c[5]) + 4}>${t.name}</text>`;
   };
+  // Окно открывается по отрыву пальца. Без preventDefault телефон следом пришлет клик в то же место — уже по окну
+  const noClick = e => { if (e.cancelable) e.preventDefault(); };
   return html`<div class="scheme" role="dialog" aria-label="Схема разводки">
     <header class="sch-top">
       <button type="button" className="help-btn" aria-label="Закрыть схему" onClick=${onClose}>‹</button>
@@ -767,7 +770,7 @@ function SchemeScreen({ job, onChange, onClose }) {
     </header>
     <p class=${'sch-hint' + (cur || drag ? ' live' : '')} aria-live="polite">${hint}</p>
     <div class="sch-box" ref=${box}>
-      <svg ref=${svg} width=${size.w} height=${size.h} onPointerDown=${onDown} onPointerMove=${onMove} onPointerUp=${onUp} onPointerCancel=${onCancel} onPointerLeave=${() => { if (!press.current) setCur(null); }}>
+      <svg ref=${svg} width=${size.w} height=${size.h} onPointerDown=${onDown} onPointerMove=${onMove} onPointerUp=${onUp} onPointerCancel=${onCancel} onTouchEnd=${noClick} onPointerLeave=${() => { if (!press.current) setCur(null); }}>
         ${view && size.w ? html`
           <rect class="sch-walls" x=${ox} y=${oy} width=${room.w * k} height=${room.h * k}/>
           <text class="sch-dim" x=${X(room.w / 2)} y=${oy - 10}>${cmText(room.w)} см</text>
