@@ -576,6 +576,8 @@ const FIXTURE_ART = {
   boiler: [['e', 0, 225, 205, 205]],
   riser: [],
 };
+// Имя пишется внутри прибора, а у маленького стояка — рядом, чтобы не закрыть выводы
+const namePoint = f => fixturePoint(f, 0, FIXTURES[f.type].d * (f.type === 'riser' ? 1.35 : .7));
 const fixtureShapes = type => [['r', -FIXTURES[type].w / 2, 0, FIXTURES[type].w, FIXTURES[type].d, 40]].concat(FIXTURE_ART[type]);
 // Матрица из координат прибора в координаты плана
 const fixtureMatrix = f => { const o = fixturePoint(f, 0, 0), u = fixturePoint(f, 1, 0), v = fixturePoint(f, 0, 1); return [u.x - o.x, u.y - o.y, v.x - o.x, v.y - o.y, o.x, o.y]; };
@@ -632,7 +634,7 @@ async function schemePicture(job, s) {
   s.pipes.forEach(p => { line(p.pts); g.lineWidth = p.kind !== 'sewer' ? 8 : p.size === 'Ø110' ? 20 : 13; g.strokeStyle = color[p.kind]; g.stroke(); });
   schemeOutlets(s).forEach(o => { g.beginPath(); g.arc(X(o.x), Y(o.y), 10, 0, 7); g.fillStyle = '#ffffff'; g.fill(); g.lineWidth = 5; g.strokeStyle = color[o.kind]; g.stroke(); });
   s.rooms.forEach(r => { const c = roomCenter(r, s); text(r.name, X(c.x), Y(c.y), 34, { color: '#93a5b0', align: 'center', halo: '#fafbfc' }); });
-  s.fixtures.forEach(f => { const c = fixturePoint(f, 0, FIXTURES[f.type].d * .7); text(FIXTURES[f.type].name, X(c.x), Y(c.y), 26, { align: 'center', halo: '#eef2f4' }); });
+  s.fixtures.forEach(f => { const c = namePoint(f); text(FIXTURES[f.type].name, X(c.x), Y(c.y), 26, { align: 'center', halo: '#eef2f4' }); });
   s.rooms.forEach(r => wallsOf(r).filter(w => w.len * k > 60).forEach(w => { const p = wallLabel(s.rooms, w, 36 / k); text(cmText(w.len), X(p.x), Y(p.y), 28, { align: 'center', color: soft, halo: '#ffffff' }); }));
   let y = top + planH + 110;
   text('Размеры в сантиметрах. Длина труб с подъемами к выводам и запасом ' + SCHEME_RESERVE + '%:', pad, y, 28, { color: soft });
@@ -870,7 +872,8 @@ function SchemeScreen({ job, onChange, onClose, onPicture }) {
     } else if (inRooms && pr.room) {
       const d = snapRoom(s, pr.room.id, dx, dy, 14 / k), next = moveRoom(s, pr.room.id, d.dx, d.dy);
       if (next) setLive({ scheme: next, hint: pr.room.name + ': отпустите, где нужно' });
-      else setLive(l => ({ scheme: l ? l.scheme : s, hint: 'Здесь комнаты накладываются' }));
+      // Сюда не встанет: за пальцем идет красный контур, комната ждет на последнем подходящем месте
+      else setLive(l => ({ scheme: l ? l.scheme : s, ghost: pr.room.pts.map(q => ({ x: q.x + dx, y: q.y + dy })), hint: 'Здесь мешает другая комната' }));
     } else setView({ k: pr.from.k, ox: pr.from.ox + at.x - pr.at.x, oy: pr.from.oy + at.y - pr.at.y });
   };
   const onUp = e => {
@@ -944,8 +947,9 @@ function SchemeScreen({ job, onChange, onClose, onPicture }) {
           ${schemeOutlets(v).map(o => html`<circle key=${o.f + o.kind} class=${'sch-o ' + o.kind + (joined(o) ? ' on' : '') + (isPipe && tool !== o.kind ? ' dim' : '')} cx=${X(o.x)} cy=${Y(o.y)} r=${isPipe && tool === o.kind ? 8 : 4.5}/>`)}
           </g>
           ${v.rooms.map(r => (v.rooms.length > 1 || inRooms ? place(roomCenter(r, v), 'sch-room-name', r.name, r.id) : null))}
-          ${v.fixtures.filter(f => FIXTURES[f.type].w * k > 30).map(f => place(fixturePoint(f, 0, FIXTURES[f.type].d * .7), 'sch-name', FIXTURES[f.type].name, f.id))}
+          ${v.fixtures.filter(f => FIXTURES[f.type].w * k > 30).map(f => place(namePoint(f), 'sch-name', FIXTURES[f.type].name, f.id))}
           ${inRooms || (v.rooms.length === 1 && isRect(v.rooms[0])) ? v.rooms.map(r => wallsOf(r).filter(w => w.len * k > 24 && (inRooms || w.side === 'top' || w.side === 'left')).map(w => place(wallLabel(v.rooms, w, 17 / k), 'sch-dim', cmText(w.len), r.id + w.i))) : null}
+          ${live && live.ghost ? html`<path class="sch-ghost" d=${path(live.ghost) + 'Z'}/>` : null}
           ${sel ? labels(sel.pts) : null}
           ${pts ? html`<path class=${'sch-p now ' + draw.kind} d=${path(pts)}/>${pts.map((p, i) => html`<circle key=${i} class=${'sch-o on ' + draw.kind} cx=${X(p.x)} cy=${Y(p.y)} r="5"/>`)}${labels(pts)}` : null}
           ${route ? html`<path class=${'sch-p next ' + tool} d=${path(route)}/>` : null}

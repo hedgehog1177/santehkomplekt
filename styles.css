@@ -239,6 +239,7 @@ a.btn { text-decoration: none; color: var(--fg); }
 .sch-wall-sel { stroke: var(--water); stroke-width: 9; stroke-linecap: round; }
 .sch-room-name { fill: var(--muted); font-size: 15px; font-weight: 600; text-anchor: middle; paint-order: stroke; stroke: var(--surface); stroke-width: 5px; stroke-linejoin: round; }
 .sch-faint { opacity: .35; }
+.sch-ghost { fill: none; stroke: var(--danger); stroke-width: 3; stroke-dasharray: 8 6; }
 .sch-dim { fill: var(--fg); font-size: 13px; font-weight: 600; text-anchor: middle; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
 .sch-f rect, .sch-f ellipse { fill: none; stroke: var(--muted); stroke-width: 1.2; vector-effect: non-scaling-stroke; opacity: .6; }
 .sch-f .body { fill: var(--surface-2); opacity: 1; stroke-width: 1.6; }
