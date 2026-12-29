@@ -268,7 +268,7 @@ a.btn { text-decoration: none; color: var(--fg); }
 .sch-parts li { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 15px; }
 .sch-parts b { white-space: nowrap; } .sch-parts small { display: block; color: var(--muted); font-size: 13px; }
 .sch-stick { position: sticky; bottom: 0; }
-.sch-missing { position: absolute; left: 10px; bottom: 6px; min-height: 36px; padding: 0 10px; border: 0; border-radius: 10px; background: var(--bg); color: var(--brass); font: inherit; font-size: 14px; font-weight: 600; }
+.sch-missing { position: absolute; left: 10px; bottom: 2px; min-height: 28px; padding: 0 10px; border: 0; border-radius: 10px; background: var(--bg); color: var(--brass); font: inherit; font-size: 14px; font-weight: 600; }
 .sch-row { display: flex; gap: 6px; }
 .sch-row .btn { flex: 1 1 auto; padding-inline: 4px; font-size: 14px; white-space: nowrap; }
 @media (max-width: 350px) { .sch-row { gap: 6px; } .sch-row .btn { font-size: 13px; } }
