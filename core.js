@@ -729,35 +729,150 @@ function snapRoom(s, id, dx, dy, tol) {
   const axis = (d, flat) => walls.filter(w => w.flat === flat).map(w => { const to = snapWallAt(s, id, w, w.at + d, tol, false) - w.at; return { to, off: Math.abs(to - d) + (to === round10(w.at + d) - w.at ? tol : 0) }; }).sort((a, b) => a.off - b.off)[0].to;
   return { dx: axis(dx, false), dy: axis(dy, true) };
 }
-// Метраж по видам и диаметрам и неподключенные выводы. Общий участок двух труб одного вида и диаметра
-// считается один раз: дальше по нему идет одна труба с тройником. К плану добавляются подъемы к выводам
-function schemeTotals(s) {
-  const rows = new Map(), missing = [];
-  const row = (kind, size) => { const k = kind + size; if (!rows.has(k)) rows.set(k, { kind, size, mm: 0, lines: new Map() }); return rows.get(k); };
-  s.pipes.forEach(p => segsOf(p.pts).forEach(([a, b]) => {
-    const flat = a.y === b.y, key = flat ? 'y' + a.y : 'x' + a.x, lines = row(p.kind, p.size).lines;
-    if (!lines.has(key)) lines.set(key, []);
-    lines.get(key).push(flat ? [Math.min(a.x, b.x), Math.max(a.x, b.x)] : [Math.min(a.y, b.y), Math.max(a.y, b.y)]);
-  }));
-  rows.forEach(r => r.lines.forEach(list => {
-    let end = -Infinity;
-    list.sort((a, b) => a[0] - b[0]).forEach(([a, b]) => { if (b > end) { r.mm += b - Math.max(a, end); end = b; } });
-  }));
-  schemeOutlets(s).forEach(o => {
-    if (o.h == null) return;
-    const p = s.pipes.find(q => q.kind === o.kind && segsOf(q.pts).some(g => dist(o, nearestOnSeg(o, g)) < 30));
-    if (!p) missing.push(o);
-    else row(p.kind, p.size).mm += Math.abs(o.h - (o.kind === 'sewer' ? s.run.sewer : s.run.water));
+/* Сеть труб одного вида: узлы, где трубы встречаются, и прямые участки между ними. Там, где трубы лежат друг
+   на друге, идет одна, самая толстая: от нее дальше отходит тройник */
+const diaOf = size => +size.slice(1);
+function pipeNet(s, kind) {
+  const R = Math.round, segs = [], nodes = new Map(), missing = [], mm = new Map(), edges = [];
+  const node = p => { const k = R(p.x) + ',' + R(p.y); if (!nodes.has(k)) nodes.set(k, { x: R(p.x), y: R(p.y), outs: [] }); return nodes.get(k); };
+  const more = (d, n) => mm.set(d, (mm.get(d) || 0) + n);
+  s.pipes.filter(p => p.kind === kind).forEach(p => {
+    p.pts.forEach(node);
+    segsOf(p.pts).forEach(([a, b]) => {
+      const flat = R(a.y) === R(b.y), u = flat ? [a.x, b.x] : [a.y, b.y];
+      segs.push({ g: [a, b], flat, at: R(flat ? a.y : a.x), lo: R(Math.min(u[0], u[1])), hi: R(Math.max(u[0], u[1])), d: diaOf(p.size) });
+    });
   });
-  const order = Object.keys(PIPE_KINDS);
+  schemeOutlets(s).filter(o => o.kind === kind).forEach(o => {
+    const near = segs.map(q => { const p = nearestOnSeg(o, q.g); return { p, dd: dist(o, p) }; }).filter(q => q.dd < 30).sort((a, b) => a.dd - b.dd)[0];
+    if (near) node(near.p).outs.push(o); else if (o.h != null) missing.push(o);
+  });
+  const max = list => list.reduce((a, q) => Math.max(a, q.d), 0);
+  nodes.forEach(n => {
+    const on = segs.filter(q => q.at === (q.flat ? n.y : n.x) && q.lo <= (q.flat ? n.x : n.y) && q.hi >= (q.flat ? n.x : n.y));
+    const way = (flat, plus) => max(on.filter(q => q.flat === flat && (plus ? q.hi > (flat ? n.x : n.y) : q.lo < (flat ? n.x : n.y))));
+    n.dir = { r: way(true, true), l: way(true, false), d: way(false, true), u: way(false, false) };
+    n.thin = on.reduce((a, q) => Math.min(a, q.d), Infinity);
+    n.pass = !n.outs.length && ((n.dir.r === n.dir.l && !n.dir.d && !n.dir.u) || (n.dir.d === n.dir.u && !n.dir.r && !n.dir.l));
+  });
+  const jogs = [];
+  Array.from(new Set(segs.map(q => (q.flat ? 'y' : 'x') + q.at))).forEach(key => {
+    const flat = key[0] === 'y', at = +key.slice(1), pos = n => (flat ? n.x : n.y), list = segs.filter(q => q.flat === flat && q.at === at);
+    const stops = Array.from(nodes.values()).filter(n => !n.pass && (flat ? n.y : n.x) === at).sort((a, b) => pos(a) - pos(b));
+    stops.slice(1).forEach((b, i) => {
+      const a = stops[i], len = pos(b) - pos(a), d = max(list.filter(q => q.lo < pos(b) && q.hi > pos(a)));
+      if (d) { more(d, len); edges.push({ d, len }); if (len < 30) jogs.push({ a, b, flat }); }
+    });
+  });
+  // Уступ меньше 3 см — не два поворота, а неточность чертежа: узлы по его концам считаются одним
+  const same = new Map(), top = n => { while (same.has(n)) n = same.get(n); return n; };
+  jogs.forEach(j => {
+    const a = top(j.a), b = top(j.b);
+    if (a === b) return;
+    const [back, on] = j.flat ? ['l', 'r'] : ['u', 'd'], big = k => Math.max(a.dir[k], b.dir[k]);
+    const dir = { r: big('r'), l: big('l'), d: big('d'), u: big('u') };
+    dir[back] = a.dir[back]; dir[on] = b.dir[on];
+    Object.assign(a, { dir, outs: a.outs.concat(b.outs), thin: Math.min(a.thin, b.thin) });
+    same.set(b, a); nodes.delete(b.x + ',' + b.y);
+  });
+  nodes.forEach(n => {
+    const { r, l, d, u } = n.dir;
+    n.legs = [r, l, d, u].filter(Boolean);
+    n.straight = n.legs.length === 2 && ((r && l) || (d && u)) > 0;
+    n.riser = n.outs.some(o => o.h == null);
+    // Подъем к выводу идет трубой того диаметра, которым к нему подвели
+    n.lifts = n.outs.filter(o => o.h != null).map(o => Math.abs(o.h - (kind === 'sewer' ? s.run.sewer : s.run.water)));
+    n.lifts.forEach(len => { more(n.thin, len); edges.push({ d: n.thin, len }); });
+  });
+  return { nodes: Array.from(nodes.values()), edges, mm, missing };
+}
+// Метраж по видам и диаметрам с подъемами к выводам и неподключенные выводы
+function schemeTotals(s) {
+  const nets = Object.keys(PIPE_KINDS).map(kind => ({ kind, net: pipeNet(s, kind) }));
   return {
-    rows: Array.from(rows.values()).map(r => ({ kind: r.kind, size: r.size, mm: Math.round(r.mm) }))
-      .sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || a.size.localeCompare(b.size)),
-    missing,
+    rows: nets.reduce((a, q) => a.concat(Array.from(q.net.mm.keys()).sort((x, y) => x - y).map(d => ({ kind: q.kind, size: 'Ø' + d, mm: Math.round(q.net.mm.get(d)) }))), []),
+    missing: nets.reduce((a, q) => a.concat(q.net.missing), []),
   };
 }
 // Метры для покупки: с запасом, вверх до 0,1 м
 const metersWithReserve = mm => Math.ceil(mm * (100 + SCHEME_RESERVE) / 10000 - 1e-9) / 10;
+
+/* Детали по схеме: трубы и фитинги из каталога */
+const mpDia = d => (d === 25 ? 26 : d);
+const WATER_MATS = {
+  ppr: { name: 'Полипропилен', dias: [20, 25, 32],
+    pipe: (kind, d) => [kind === 'hot' ? 'pprfb' : 'ppr', 'Ø' + d], elbow: d => ['ppr-90', 'Ø' + d], red: (a, b) => ['ppr-red', a + '×' + b],
+    tee: (a, b) => (a === b ? ['ppr-tee', 'Ø' + a] : ['ppr-teer', a + '×' + b + '×' + a]) },
+  mp: { name: 'Металлопластик', dias: [16, 20, 25],
+    pipe: (kind, d) => ['mp', { 16: '16×2,0', 20: '20×2,0', 25: '26×3,0' }[d]], elbow: d => ['mp-90', 'Ø' + mpDia(d)], red: (a, b) => ['mp-cpl', mpDia(a) + '×' + mpDia(b)],
+    tee: (a, b) => ['mp-tee', [a, b, a].map(mpDia).join('×')] },
+};
+const SEWER_LENS = [2000, 1000, 500, 250];
+const PPR_BAR = 4000; // длина палки: на участке длиннее нужна муфта
+// Возвращает parts — позиции каталога { pid, size, qty }; extra — чего в каталоге нет; bad — диаметры, которых нет у материала
+function schemeParts(s) {
+  const mat = WATER_MATS[s.mat] || WATER_MATS.ppr, got = new Map(), extra = new Map(), bad = [], meters = new Map();
+  const put = ([pid, size], qty) => {
+    const part = PART_BY_ID[pid], to = part.sizes.includes(size) ? got : extra, key = keyOf(pid, size), old = to.get(key);
+    if (old) old.qty += qty; else to.set(key, { pid, size, qty, name: part.name, unit: part.unit });
+  };
+  ['cold', 'hot', 'sewer'].forEach(kind => {
+    const net = pipeNet(s, kind), sewer = kind === 'sewer', fits = d => sewer || mat.dias.includes(d);
+    net.mm.forEach((mm, d) => { if (!fits(d)) bad.push({ kind, size: 'Ø' + d }); });
+    // Переход с диаметра a на b; с Ø110 на Ø32 — через Ø50
+    const red = (a, b) => { if (a === b) return; if (!sewer) put(mat.red(a, b), 1); else if (a === 110 && b === 32) { red(110, 50); red(50, 32); } else put(['s-red', a + '×' + b], 1); };
+    // Тройник с отводом b на трубе a; в канализации лежачий — косой, с отводом 45°, к подъему — прямой
+    const tee = (a, b, up) => {
+      if (!sewer) { put(mat.tee(a, b), 1); return; }
+      const c = a === 110 && b === 32 ? 50 : b;
+      put([up ? 's-t87' : 's-t45', a + '×' + c], 1); red(c, b);
+      if (!up) put(['s-45', 'Ø' + b], 1);
+    };
+    const turn = (d, up) => { if (!sewer) put(mat.elbow(d), 1); else if (up) put(['s-87', 'Ø' + d], 1); else put(['s-45', 'Ø' + d], 2); };
+    net.nodes.filter(n => n.legs.concat(n.thin).every(fits)).forEach(n => {
+      const legs = n.legs.slice().sort((a, b) => b - a), big = legs[0];
+      // Стояк — еще один подход к узлу, той же трубой, что и самая толстая
+      if (n.riser) legs.unshift(big);
+      if (legs.length === 2 && !n.riser) { if (!n.straight) turn(legs[1], false); red(big, legs[1]); }
+      if (legs.length > 2) { legs.slice(2).forEach(b => tee(big, b, false)); red(big, legs[1]); }
+      n.lifts.forEach((len, i) => {
+        if (n.legs.length + i > 1) tee(big, n.thin, true); else if (len > 30) turn(n.thin, true);
+        if (sewer) return;
+        if (s.mat === 'mp') put(['mp-wall', mpDia(n.thin) + '×½"'], 1); else { red(n.thin, 20); put(['ppr-wall', '20×½" ВР'], 1); }
+      });
+    });
+    // Канализация — кусками: длина участка вверх до 250 мм, сначала самые длинные трубы; до 6 см закрывают раструбы фитингов
+    if (sewer) net.edges.forEach(e => {
+      let rest = Math.ceil((e.len - 60) / 250) * 250;
+      SEWER_LENS.filter(l => PART_BY_ID['s-pipe'].sizes.includes('Ø' + e.d + '×' + l)).forEach(l => { const n = Math.floor(rest / l); if (n > 0) { put(['s-pipe', 'Ø' + e.d + '×' + l], n); rest -= n * l; } });
+    });
+    else {
+      net.mm.forEach((mm, d) => { if (fits(d)) { const key = mat.pipe(kind, d).join('|'); meters.set(key, (meters.get(key) || 0) + mm); } });
+      if (s.mat !== 'mp') net.edges.filter(e => fits(e.d)).forEach(e => { const n = Math.ceil(e.len / PPR_BAR) - 1; if (n > 0) put(['ppr-cpl', 'Ø' + e.d], n); });
+    }
+  });
+  meters.forEach((mm, key) => put(key.split('|'), metersWithReserve(mm)));
+  const order = new Map(PARTS.map((q, i) => [q.id, i]));
+  const sorted = map => Array.from(map.values()).sort((a, b) => order.get(a.pid) - order.get(b.pid) || PART_BY_ID[a.pid].sizes.indexOf(a.size) - PART_BY_ID[b.pid].sizes.indexOf(b.size));
+  return { parts: sorted(got), extra: sorted(extra), bad };
+}
+// Перенос в список. sch — сколько в позиции «от схемы»: при повторном переносе меняется только эта часть,
+// добавленное руками остается, лишнее от прошлой схемы убирается
+function applySchemeParts(items, parts, now) {
+  const want = new Map(parts.map(p => [keyOf(p.pid, p.size), p])), out = [];
+  items.forEach(i => {
+    const p = want.get(i.key), n = p ? p.qty : 0;
+    want.delete(i.key);
+    if (!p && !i.sch) { out.push(i); return; }
+    const qty = parseQty(Math.max(0, i.qty + n - (i.sch || 0)), i.unit);
+    if (!(qty > 0)) return;
+    const next = Object.assign({}, i, { qty });
+    if (p) next.sch = n; else delete next.sch;
+    out.push(next);
+  });
+  want.forEach((p, key) => { const part = PART_BY_ID[p.pid]; out.push({ key, pid: p.pid, name: part.name, size: p.size, unit: part.unit, group: part.group, qty: p.qty, note: '', at: now, sch: p.qty }); });
+  return out;
+}
 
 /* ---------- Текст для мессенджера ---------- */
 function buildText(job, date) {
@@ -787,6 +902,7 @@ return {
   wallsOf, wallOf, wallDist, inRoom, roomOk, roomsFit, boundsOf, isRect, addRoom, removeRoom, moveRoom, snapRoom, shiftWall, snapWallAt, resizeWall, notchWall,
   placeFixture, seatOnWall, fixturePoint, fixtureOutlets, schemeOutlets, updateFixture,
   segsOf, segLen, pipeLen, nearestOnSeg, snapPoint, routePipe, cleanPts, schemeTotals, metersWithReserve,
+  WATER_MATS, schemeParts, applySchemeParts,
   normalizeItems, normalizeJob, backupJobs, mergeJobs, buildText,
 };
 });

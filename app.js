@@ -16,6 +16,7 @@ const {
   wallsOf, wallOf, wallDist, inRoom, boundsOf, isRect, addRoom, removeRoom, moveRoom, snapRoom, shiftWall, snapWallAt, resizeWall, notchWall,
   placeFixture, seatOnWall, fixturePoint, fixtureOutlets, schemeOutlets, updateFixture,
   segsOf, segLen, pipeLen, nearestOnSeg, snapPoint, routePipe, cleanPts, schemeTotals, metersWithReserve,
+  WATER_MATS, schemeParts, applySchemeParts,
 } = SantehCore;
 
 const fuse = new Fuse(PARTS.map(x => Object.assign({}, x, { sizesText: x.sizes.join(' '), groupName: GROUP_NAME[x.group] })), {
@@ -742,7 +743,27 @@ function FixtureSheet({ wall, f, onSave, onDelete, onClose }) {
   </${Sheet}>`;
 }
 
-function SchemeScreen({ job, onChange, onClose, onPicture }) {
+// Детали по схеме: из чего вода, что и сколько попадет в список
+function PartsSheet({ job, scheme, missing, onMat, onSave, onClose }) {
+  const { parts, extra, bad } = useMemo(() => schemeParts(scheme), [scheme]), next = applySchemeParts(job.items, parts, 0);
+  const sent = job.items.some(i => i.sch), same = JSON.stringify(next) === JSON.stringify(job.items);
+  const gone = job.items.filter(i => i.sch && !parts.some(p => i.key === p.pid + '|' + p.size));
+  const line = (p, note) => html`<li key=${p.pid + p.size}><span>${fullName(p)}${note ? html`<small>${note}</small>` : null}</span><b>${qtyUnit(p.qty, p.unit)}</b></li>`;
+  const inList = p => { const i = findItem(next, p.pid, p.size), n = i ? i.qty : 0; return n === p.qty ? '' : 'в списке будет ' + qtyUnit(n, p.unit) + ' вместе с добавленным вручную'; };
+  return html`<${Sheet} onClose=${onClose} label="Детали по схеме">
+    <h3>Детали по схеме</h3>
+    <div class="field"><span class="lbl">Трубы для воды</span><div class="sch-two">${Object.keys(WATER_MATS).map(m => html`<button type="button" key=${m} className="btn" aria-pressed=${(scheme.mat || 'ppr') === m} onClick=${() => onMat(m)}>${WATER_MATS[m].name}</button>`)}</div></div>
+    ${missing.length ? html`<p class="sch-warn">Не подключено: ${missing.length}. На эти выводы трубы и фитинги не посчитаны.</p>` : null}
+    ${bad.map(q => html`<p key=${q.kind + q.size} class="sch-warn">${PIPE_KINDS[q.kind].name} ${q.size}: нет такого диаметра у материала «${WATER_MATS[scheme.mat || 'ppr'].name}». Труба не посчитана: выберите на схеме другой размер.</p>`)}
+    ${parts.length ? html`<ul class="sch-parts">${parts.map(p => line(p, inList(p)))}</ul>` : html`<p class="sub">Проведите трубы на схеме, и здесь появятся детали.</p>`}
+    ${extra.length ? html`<div class="field"><span class="lbl">Нет в каталоге, подберите сами</span><ul class="sch-parts">${extra.map(p => line(p))}</ul></div>` : null}
+    ${gone.length ? html`<p class="sub">Уйдет из списка, на схеме этого больше нет: ${gone.map(fullName).join(', ')}.</p>` : null}
+    <p class="sub">Углы, тройники и водорозетки посчитаны по чертежу. Сифоны, краны и крепеж добавьте из каталога.</p>
+    <button type="button" className="btn primary block sch-stick" disabled=${same} onClick=${() => onSave(parts)}>${!sent ? 'Перенести в список' : same ? 'В списке уже все это' : 'Обновить список'}</button>
+  </${Sheet}>`;
+}
+
+function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
   const s = useMemo(() => migrateScheme(job.scheme) || emptyScheme(), [job.scheme]);
   const empty = !s.rooms.length;
   const box = useRef(null), svg = useRef(null), past = useRef([]);
@@ -959,10 +980,10 @@ function SchemeScreen({ job, onChange, onClose, onPicture }) {
       ${view && !empty ? html`<button type="button" className="btn sch-fit" onClick=${() => setView(null)}>Весь план</button>` : null}
     </div>
     ${empty ? null : html`<div class="sch-bottom">
-      <button type="button" className="sch-sum" onClick=${() => setWin({ type: 'totals' })}>
+      <div class="sch-sumrow"><button type="button" className="sch-sum" onClick=${() => setWin({ type: 'totals' })}>
         ${totals.rows.length ? totals.rows.map(r => html`<span key=${r.kind + r.size} class=${r.kind}>${r.size} <b>${fmtQty(metersWithReserve(r.mm))} м</b></span>`) : html`<span>Труб пока нет</span>`}
         ${totals.missing.length ? html`<span class="miss">Не подключено: ${totals.missing.length}</span>` : null}
-      </button>
+      </button><button type="button" className="btn sch-tolist" disabled=${!totals.rows.length && !job.items.some(i => i.sch)} onClick=${() => { if (draw) finish(); setWin({ type: 'parts' }); }}>В список</button></div>
       ${isPipe ? html`<div class="sch-row sizes">${PIPE_KINDS[tool].sizes.map(z => html`<button type="button" key=${z} className="size" aria-pressed=${sizes[tool] === z}
         onClick=${() => { setSizes(x => Object.assign({}, x, { [tool]: z })); if (draw) setDraw(Object.assign({}, draw, { size: z })); }}>${z}</button>`)}</div>` : null}
       ${inRooms ? html`<div class="sch-row">
@@ -1002,11 +1023,13 @@ function SchemeScreen({ job, onChange, onClose, onPicture }) {
         onClick=${() => { if (z !== sel.size) commit(Object.assign({}, s, { pipes: s.pipes.map(p => (p === sel ? Object.assign({}, p, { size: z }) : p)) })); }}>${z}</button>`)}</div>
       <button type="button" className="btn danger" onClick=${() => { commit(Object.assign({}, s, { pipes: s.pipes.filter(p => p !== sel) })); setWin(null); }}>Убрать трубу</button>
     </${Sheet}>` : null}
+    ${win && win.type === 'parts' ? html`<${PartsSheet} job=${job} scheme=${s} missing=${totals.missing} onClose=${closeWin}
+      onMat=${mat => onChange(Object.assign({}, s, { mat }))} onSave=${parts => { onParts(parts); setWin(null); }} />` : null}
     ${win && win.type === 'totals' ? html`<${Sheet} onClose=${closeWin} label="Сколько трубы">
       <h3>Сколько трубы</h3>
       ${totals.rows.length ? html`<table class="sch-table"><thead><tr><th>Труба</th><th>По схеме</th><th>С запасом ${SCHEME_RESERVE}%</th></tr></thead>
         <tbody>${totals.rows.map(r => html`<tr key=${r.kind + r.size}><td>${PIPE_KINDS[r.kind].name} ${r.size}</td><td>${mText(r.mm)}</td><td><b>${fmtQty(metersWithReserve(r.mm))} м</b></td></tr>`)}</tbody></table>
-        <p class="sub">Подъемы к выводам посчитаны. Общий участок двух труб одного диаметра считается один раз, как разводка тройниками.</p>` : html`<p class="sub">Проведите трубы, и здесь появится метраж.</p>`}
+        <p class="sub">Подъемы к выводам посчитаны. Где трубы идут вместе, считается одна, как при разводке тройниками.</p>` : html`<p class="sub">Проведите трубы, и здесь появится метраж.</p>`}
       ${totals.missing.length ? html`<div class="field"><span class="lbl">Не подключено</span><ul class="sch-miss">${totals.missing.map(o => html`<li key=${o.f + o.kind}>${FIXTURES[o.type].name}: ${PIPE_KINDS[o.kind].name.toLowerCase()}</li>`)}</ul></div>` : null}
     </${Sheet}>` : null}
   </div>`;
@@ -1546,6 +1569,11 @@ function App() {
     </div></nav>` : null}
     ${schemeOpen && job ? html`<${SchemeScreen} key=${job.id} job=${job} onClose=${() => setSchemeOpen(false)}
       onChange=${scheme => updateJob(job.id, j => Object.assign({}, j, { scheme }))}
+      onParts=${parts => {
+        const id = job.id, before = job.items, after = applySchemeParts(before, parts, Date.now());
+        updateJob(id, j => Object.assign({}, j, { items: after }));
+        say('Детали перенесены в список: ' + parts.length + ' поз.', () => { updateJob(id, j => Object.assign({}, j, { items: before })); say('Список как был'); });
+      }}
       onPicture=${blob => offerFile(blob, safeName('Схема - ' + job.name) + '.png', 'Схема разводки', 'Схема сохранена в «Загрузки»')} />` : null}
     ${bday ? html`<${Birthday} onDone=${() => setBday(false)} />` : null}
 

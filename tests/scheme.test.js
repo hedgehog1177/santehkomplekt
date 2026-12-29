@@ -158,6 +158,73 @@ test('Г-образная комната: труба не режет вырез�
   assert.deepEqual(xy(C.routePipe(s.rooms, { x: 1700, y: 700 }, { x: 2350, y: 1500 }))[0], [1700, 1500]);
 });
 
+// «Кв. 45» из обучающего видео: Г-образная ванная и туалет под ней
+const kv45 = () => {
+  let s = C.moveRoom(C.addRoom(C.notchWall(C.addRoom(C.emptyScheme(), 'v', 'Ванная', 2400, 2000), 'v', 1, 0, 700, 800, true), 't', 'Туалет', 900, 1400), 't', -2500, 2100);
+  const fx = (id, type, side, x, y, room) => ({ id, type, room: room || 'v', side, x, y });
+  return Object.assign(s, { fixtures: [fx('r', 'riser', 'top', 150, 0), fx('s', 'sink', 'top', 1300, 0), fx('b', 'bath', 'bottom', 1550, 2000), fx('u', 'toilet', 'bottom', 450, 3500, 't')], pipes: [
+    pipe('cold', 'Ø20', [50, 50], [1375, 50]), pipe('cold', 'Ø20', [50, 50], [50, 1950], [2075, 1950]), pipe('cold', 'Ø20', [50, 50], [50, 3450], [300, 3450]),
+    pipe('hot', 'Ø20', [130, 130], [1225, 130]), pipe('hot', 'Ø20', [130, 130], [130, 1870], [2225, 1870]),
+    pipe('sewer', 'Ø50', [210, 210], [1300, 210]), pipe('sewer', 'Ø50', [210, 210], [210, 1790], [2150, 1790]), pipe('sewer', 'Ø110', [210, 210], [210, 3290], [450, 3290])] });
+};
+const list = r => Object.fromEntries(r.parts.map(p => [p.pid + ' ' + p.size, p.qty]));
+
+test('детали по схеме: сошлось с ручным счетом', () => {
+  const r = C.schemeParts(kv45());
+  assert.deepEqual([r.extra, r.bad], [[], []]);
+  assert.deepEqual(list(r), {
+    // холодная 1325+2025+3400+250 и подъемы 450+650+100; горячая 1095+1740+2095 и 450+650
+    'ppr Ø20': 9.1, 'pprfb Ø20': 6.7,
+    // углы: 3 подъема и поворот к унитазу, 2 подъема и поворот к ванне; тройники: у стояка (хол., гор.) и к ванне
+    'ppr-90 Ø20': 7, 'ppr-tee Ø20': 3, 'ppr-wall 20×½" ВР': 5,
+    // Ø50: 1090, подъем 450, 1940. Ø110: 1580, 1500, 240, подъем 130
+    's-pipe Ø50×250': 1, 's-pipe Ø50×500': 1, 's-pipe Ø50×1000': 1, 's-pipe Ø50×2000': 1,
+    's-pipe Ø110×250': 3, 's-pipe Ø110×500': 2, 's-pipe Ø110×1000': 2,
+    's-45 Ø50': 2, 's-45 Ø110': 2, 's-87 Ø50': 1, 's-87 Ø110': 1, 's-t45 110×50': 2,
+  });
+});
+
+test('детали: уступ в несколько миллиметров — не лишний поворот', () => {
+  const s = base();
+  s.fixtures[1] = { id: 's', type: 'bath', room: 'v', side: 'bottom', x: 850, y: 1800 }; // горячая: x = 1525
+  s.pipes = [pipe('hot', 'Ø20', [130, 130], [1530, 130], [1530, 1670], [1525, 1670])];
+  const l = list(C.schemeParts(s));
+  assert.deepEqual([l['ppr-90 Ø20'], l['ppr-wall 20×½" ВР'], l['ppr-tee Ø20']], [2, 1, undefined], 'поворот и подъем к ванне');
+});
+
+test('детали: металлопластик, переходы и то, чего нет в каталоге', () => {
+  const s = kv45();
+  s.mat = 'mp';
+  const mp = list(C.schemeParts(s));
+  assert.deepEqual([mp['mp 20×2,0'], mp['mp-90 Ø20'], mp['mp-tee 20×20×20'], mp['mp-wall 20×½"']], [15.7, 7, 3, 5]);
+  // Магистраль Ø25 с отводом Ø20 на раковину по дороге
+  const t = base();
+  t.pipes = [pipe('cold', 'Ø25', [50, 50], [2350, 50]), pipe('cold', 'Ø20', [2350, 50], [2350, 900])];
+  let r = list(C.schemeParts(t));
+  assert.deepEqual([r['ppr-90 Ø20'], r['ppr-red 25×20'], r['ppr-tee Ø25']], [1, 2, 1], 'переход на повороте и у водорозетки');
+  t.pipes[1].size = 'Ø16';
+  assert.deepEqual(C.schemeParts(t).bad, [{ kind: 'cold', size: 'Ø16' }]);
+  t.mat = 'mp';
+  assert.deepEqual(C.schemeParts(t).extra.map(p => p.name + ' ' + p.size), ['Пресс-муфта 26×16', 'Пресс-тройник 26×26×26', 'Пресс-водорозетка 26×½"']);
+});
+
+test('детали: повторный перенос меняет только свое количество', () => {
+  const hand = [{ key: 'ppr-90|Ø20', pid: 'ppr-90', size: 'Ø20', name: 'Угол PPR 90°', unit: 'шт', group: 'ppr', qty: 3, note: 'запас', at: 1 }, { key: 'c-fum|19 мм × 15 м', pid: 'c-fum', size: '19 мм × 15 м', unit: 'шт', qty: 2, at: 1 }];
+  const angle = l => l.find(i => i.key === 'ppr-90|Ø20'), parts = C.schemeParts(kv45()).parts;
+  let l = C.applySchemeParts(hand, parts, 5);
+  assert.deepEqual([angle(l).qty, angle(l).note, l.find(i => i.pid === 'c-fum').qty], [10, 'запас', 2]);
+  assert.deepEqual(C.applySchemeParts(l, parts, 6), l, 'схема не менялась — список тоже');
+  l = l.map(i => (i === angle(l) ? Object.assign({}, i, { qty: 12 }) : i));
+  const s = kv45();
+  s.pipes = s.pipes.filter(p => p.kind !== 'hot');
+  l = C.applySchemeParts(l, C.schemeParts(s).parts, 7);
+  assert.equal(angle(l).qty, 9, 'минус три угла горячей, пять ручных на месте');
+  assert.ok(!l.some(i => i.pid === 'pprfb'), 'горячей больше нет');
+  const none = C.applySchemeParts(l, [], 8);
+  assert.deepEqual(none.map(i => [i.pid, i.qty, i.sch]), [['ppr-90', 5, undefined], ['c-fum', 2, undefined]]);
+  assert.deepEqual(C.normalizeItems(l).map(i => i.sch), l.map(i => i.sch), 'пометка переживает перезапуск и копию');
+});
+
 test('схема первой пробы переводится в новый вид без потерь', () => {
   const old = { v: 1, room: { w: 1700, h: 2400 }, run: { water: 100, sewer: 50 }, fixtures: [{ id: 'b', type: 'bath', side: 'bottom', pos: 850 }, { id: 'l', type: 'toilet', side: 'left', pos: 970 }], pipes: [pipe('cold', 'Ø20', [150, 50], [50, 50], [50, 820])] };
   const s = C.migrateScheme(old);
