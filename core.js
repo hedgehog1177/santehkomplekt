@@ -578,7 +578,7 @@ function placeFixture(s, f, p, from) {
       const own = from && from.room === room.id && from.side === w.side && (w.flat ? from.y : from.x) === w.at;
       list.forEach(q => {
         const full = Object.assign({}, g, q), b = fixtureBox(full), mid = { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
-        const cost = (from ? dist(p, mid) : dist(p, { x: clampTo(p.x, b.x0, b.x1), y: clampTo(p.y, b.y0, b.y1) }) + dist(p, mid) * .3 + wallDist(p, w) * .3) - (own ? 150 : 0);
+        const cost = (from ? dist(p, mid) : dist(p, { x: clampTo(p.x, b.x0, b.x1), y: clampTo(p.y, b.y0, b.y1) }) + dist(p, mid) * .3 + wallDist(p, w) * .3) - (own ? 60 : 0);
         if (!want || cost < want.cost) want = { cost, at: q, full };
         if ((!good || cost < good.cost) && !fixtureClash(s, full)) good = { cost, at: q };
       });

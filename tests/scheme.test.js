@@ -78,6 +78,13 @@ test('прибор: тянут мимо занятого места — не п�
   assert.deepEqual([at.room, at.side], ['v', 'left']);
 });
 
+test('прибор: у угла встает к той стене, куда его привели, а не липнет к прежней', () => {
+  const s = Object.assign(kv45(), { pipes: [] }), sink = s.fixtures[1];
+  assert.deepEqual(C.placeFixture(s, sink, { x: 1300, y: 225 }, Object.assign({}, sink, { side: 'right', x: 1600, y: 300 })).side, 'top');
+  const wc = s.fixtures[3];
+  assert.deepEqual(C.placeFixture(s, wc, { x: 450, y: 3175 }, Object.assign({}, wc, { side: 'right', x: 900, y: 3160 })).side, 'bottom');
+});
+
 test('прибор: новый сразу встает на свободное видимое место, не на трубы и не на другие приборы', () => {
   const s = kv45(), all = { x0: -10, y0: -10, x1: 2410, y1: 3510 };
   const put = (type, view) => { const at = C.freePlace(s, type, view || all); return at && Object.assign({ type }, at); };
