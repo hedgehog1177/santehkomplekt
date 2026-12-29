@@ -531,17 +531,56 @@ const isRect = room => room.pts.length === 4;
 
 /* Приборы: x, y — середина задней стороны на стене, side — у какой стены */
 // Ставит прибор на стену указанной стороны рядом с точкой, целиком между углами; corner — почти в углу встает в угол
-function seatOnWall(w, type, p, corner) {
-  const half = FIXTURES[type].w / 2, c = w.flat ? p.x : p.y;
+// Размер прибора: обычный для вида или поправленный мастером
+const fixtureW = f => f.w || FIXTURES[f.type].w;
+const fixtureD = f => f.d || FIXTURES[f.type].d;
+function seatOnWall(w, f, p, corner) {
+  const half = fixtureW(f) / 2, c = w.flat ? p.x : p.y;
   let q = half * 2 >= w.len ? (w.lo + w.hi) / 2 : clampTo(round10(c), w.lo + half, w.hi - half);
   if (corner && half * 2 < w.len) q = q - w.lo - half <= 100 ? w.lo + half : w.hi - half - q <= 100 ? w.hi - half : q;
   return Object.assign({ side: w.side }, w.flat ? { x: q, y: w.at } : { x: w.at, y: q });
 }
 const nearestWall = (walls, p) => walls.slice().sort((a, b) => wallDist(p, a) - wallDist(p, b))[0];
-function placeFixture(rooms, type, p) {
-  const here = rooms.find(r => inRoom(r, p)), list = (here ? [here] : rooms).reduce((a, r) => a.concat(wallsOf(r).map(w => Object.assign(w, { room: r.id }))), []);
-  const w = nearestWall(list, p);
-  return Object.assign({ room: w.room }, seatOnWall(w, type, p, true));
+function fixtureBox(f) {
+  const a = fixturePoint(f, -fixtureW(f) / 2, 0), b = fixturePoint(f, fixtureW(f) / 2, fixtureD(f));
+  return { x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x), y0: Math.min(a.y, b.y), y1: Math.max(a.y, b.y) };
+}
+// Бойлер висит, стояк бывает за унитазом, раковина — над стиралкой: им можно стоять на одном месте
+const SHARED = ['riser', 'boiler'];
+const canShare = (a, b) => SHARED.includes(a) || SHARED.includes(b) || (a !== b && ['sink', 'washer'].includes(a) && ['sink', 'washer'].includes(b));
+// Что мешает прибору: null — стоит нормально, { wall } — не помещается в комнате, { other } — место занято
+function fixtureClash(s, f) {
+  const room = s.rooms.find(r => r.id === f.room), b = fixtureBox(f);
+  const cut = wallsOf(room).some(w => (w.flat ? w.at > b.y0 + 1 && w.at < b.y1 - 1 && w.lo < b.x1 - 1 && w.hi > b.x0 + 1 : w.at > b.x0 + 1 && w.at < b.x1 - 1 && w.lo < b.y1 - 1 && w.hi > b.y0 + 1));
+  if (cut || !inRoom(room, { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 })) return { wall: true };
+  const other = s.fixtures.find(q => {
+    if (q.id === f.id || q.room !== f.room || canShare(q.type, f.type)) return false;
+    const c = fixtureBox(q);
+    return b.x0 < c.x1 - 1 && b.x1 > c.x0 + 1 && b.y0 < c.y1 - 1 && b.y1 > c.y0 + 1;
+  });
+  return other ? { other } : null;
+}
+const BATH_W = [1700, 1600, 1500, 1400, 1200];
+// Место для прибора рядом с точкой: у ближайшей стены, где он помещается целиком, а если занято — вплотную к соседу.
+// Новая ванна берет наибольший размер, который встает. Ничего не подошло — место у ближайшей стены и clash
+function placeFixture(s, f, p) {
+  const here = s.rooms.find(r => inRoom(r, p)), walls = (here ? [here] : s.rooms).reduce((a, r) => a.concat(wallsOf(r).map(w => Object.assign(w, { room: r.id, dd: wallDist(p, w) }))), []).sort((a, b) => a.dd - b.dd);
+  const seat = (g, w, q, corner) => Object.assign({ room: w.room }, g.w ? { w: g.w } : null, seatOnWall(w, g, q, corner)), clash = (g, at) => fixtureClash(s, Object.assign({}, g, at));
+  const find = g => {
+    for (const w of walls.filter(q => q.dd <= walls[0].dd + 500)) {
+      const at = seat(g, w, p, true), half = fixtureW(g) / 2, c = w.flat ? at.x : at.y;
+      if (!clash(g, at)) return at;
+      const beside = s.fixtures.filter(q => q.id !== g.id && q.room === w.room).map(fixtureBox).reduce((a, q) => a.concat(w.flat ? [q.x0 - half, q.x1 + half] : [q.y0 - half, q.y1 + half]), [])
+        .filter(v => Math.abs(v - c) <= 300 && v - half >= w.lo && v + half <= w.hi).sort((a, b) => Math.abs(a - c) - Math.abs(b - c))
+        .map(v => Object.assign({}, at, w.flat ? { x: v } : { y: v })).find(q => !clash(g, q));
+      if (beside) return beside;
+    }
+    return null;
+  };
+  const sizes = f.type === 'bath' && !f.id ? BATH_W.map(w => Object.assign({}, f, { w })) : [f];
+  for (const g of sizes) { const at = find(g); if (at) return at; }
+  const at = seat(f, walls[0], p, true);
+  return Object.assign(at, { clash: clash(f, at) });
 }
 // Стена, у которой стоит прибор
 const wallOf = (room, f) => { const all = wallsOf(room), same = all.filter(w => w.side === f.side); return nearestWall(same.length ? same : all, f); };
@@ -554,7 +593,8 @@ function fixturePoint(f, u, v) {
 }
 // Выводы прибора: { kind, x, y, h }. f.h — высоты, поправленные мастером, f.flip — слив с другой стороны
 function fixtureOutlets(f) {
-  const t = FIXTURES[f.type], c = f.flip ? -t.c : t.c;
+  // Слив ванны на том же расстоянии от края, какой бы длины она ни была
+  const t = FIXTURES[f.type], c0 = t.c && t.c + (t.w - fixtureW(f)) / 2, c = f.flip ? -c0 : c0;
   return Object.keys(t.out).map(kind => {
     const [shift, h] = t.out[kind], p = fixturePoint(f, c + shift, PIPE_KINDS[kind].off);
     return { f: f.id, type: f.type, kind, x: p.x, y: p.y, h: h != null && f.h && f.h[kind] != null ? f.h[kind] : h };
@@ -658,7 +698,7 @@ function reshapeRoom(s, id, pts, move) {
   const fixtures = s.fixtures.map(f => {
     if (f.room !== id) return f;
     const q = Object.assign({}, f, move ? move(f) : null);
-    return Object.assign(q, seatOnWall(wallOf(room, q), q.type, q, false));
+    return Object.assign(q, seatOnWall(wallOf(room, q), q, q, false));
   });
   return relink(s, Object.assign({}, s, { rooms, fixtures }), move);
 }
@@ -900,7 +940,7 @@ return {
   BIRTHDAY, isBirthday,
   PIPE_KINDS, FIXTURES, SCHEME_RESERVE, ROOM_NAMES, emptyScheme, migrateScheme,
   wallsOf, wallOf, wallDist, inRoom, roomOk, roomsFit, boundsOf, isRect, addRoom, removeRoom, moveRoom, snapRoom, shiftWall, snapWallAt, resizeWall, notchWall,
-  placeFixture, seatOnWall, fixturePoint, fixtureOutlets, schemeOutlets, updateFixture,
+  placeFixture, seatOnWall, fixtureClash, fixtureBox, fixtureW, fixtureD, fixturePoint, fixtureOutlets, schemeOutlets, updateFixture,
   segsOf, segLen, pipeLen, nearestOnSeg, snapPoint, routePipe, cleanPts, schemeTotals, metersWithReserve,
   WATER_MATS, schemeParts, applySchemeParts,
   normalizeItems, normalizeJob, backupJobs, mergeJobs, buildText,

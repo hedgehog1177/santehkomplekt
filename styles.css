@@ -246,6 +246,8 @@ a.btn { text-decoration: none; color: var(--fg); }
 .sch-name { fill: var(--fg); font-size: 11.5px; text-anchor: middle; paint-order: stroke; stroke: var(--surface-2); stroke-width: 3px; }
 .sch-f.ghost { opacity: .75; }
 .sch-f.ghost .body { stroke: var(--water); stroke-width: 2.5; }
+.sch-f.bad .body { stroke: var(--danger); stroke-width: 3; } .sch-f.ghost.bad .body { stroke-dasharray: 8 6; }
+.sch-hint.warn { color: var(--danger); }
 .cold { --pipe: var(--cold); } .hot { --pipe: var(--hot); } .sewer { --pipe: var(--sewer); }
 .sch-p { fill: none; stroke: var(--pipe); stroke-width: 3.5; stroke-linejoin: round; stroke-linecap: round; }
 .sch-p.sewer { stroke-width: 6; } .sch-p.wide { stroke-width: 9; }

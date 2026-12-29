@@ -17,14 +17,47 @@ const base = () => Object.assign(C.addRoom(C.emptyScheme(), 'v', 'Ванная',
 const roomPts = (s, id) => xy(s.rooms.find(r => r.id === id).pts);
 
 test('схема: прибор встает к ближайшей стене и не выходит за углы', () => {
-  const rooms = base().rooms, at = (t, x, y) => { const f = C.placeFixture(rooms, t, { x, y }); return [f.side, f.x, f.y]; };
+  const s0 = Object.assign(base(), { fixtures: [] }), at = (t, x, y) => { const f = C.placeFixture(s0, { type: t }, { x, y }); return [f.side, f.x, f.y]; };
   assert.deepEqual(at('sink', 1203, 200), ['top', 1200, 0]);
   assert.deepEqual(at('sink', 100, 900), ['left', 0, 900]);
   assert.deepEqual(at('sink', 2390, 1200), ['right', 2400, 1200]);
   assert.deepEqual(at('sink', 20, 5), ['top', 300, 0]);
   assert.deepEqual(at('bath', 1500, 1790), ['bottom', 1550, 1800], 'почти в углу — встает в угол');
-  const small = C.addRoom(C.emptyScheme(), 'a', '', 1500, 1800).rooms;
-  assert.equal(C.placeFixture(small, 'bath', { x: 700, y: 0 }).x, 750, 'ванна длиннее стены — по центру');
+});
+
+test('прибор: встает только туда, где помещается целиком', () => {
+  // «Кв. 45» со снимка: ванну тянут к стене выступа 70 см, раковина рядом
+  const s = Object.assign(C.notchWall(C.addRoom(C.emptyScheme(), 'v', 'Ванная', 2400, 2000), 'v', 1, 0, 700, 800, true), { fixtures: [{ id: 's', type: 'sink', room: 'v', side: 'top', x: 1300, y: 0 }] });
+  const bath = { id: 'b', type: 'bath', w: 1700 }, on = C.placeFixture(s, bath, { x: 1600, y: 350 });
+  assert.ok(on.clash, 'у короткой стены места нет');
+  assert.deepEqual(C.fixtureClash(s, Object.assign({}, bath, { room: 'v', side: 'right', x: 1600, y: 350 })), { wall: true });
+  assert.equal(C.placeFixture(s, bath, { x: 1500, y: 1900 }).clash, undefined);
+  // Г-образная: прибор помещается у стены, но заходит на вырез
+  assert.deepEqual(C.fixtureClash(s, { id: 'x', type: 'shower', room: 'v', side: 'right', x: 2400, y: 1000 }), { wall: true });
+});
+
+test('прибор: место занято — встает вплотную, далеко от свободного — отказ; бойлер и стояк не мешают', () => {
+  const s = base(), at = (type, x, y) => C.placeFixture(s, { type }, { x, y });
+  assert.equal(at('toilet', 1450, 100).x, 1700, 'раковина занимает 900…1500');
+  assert.equal(at('toilet', 1200, 100).clash.other.id, 's');
+  assert.equal(at('boiler', 1200, 100).x, 1200);
+  assert.equal(at('washer', 1200, 100).x, 1200, 'стиралка под раковиной');
+  assert.equal(at('toilet', 200, 100).x, 200, 'унитаз перед стояком');
+});
+
+test('прибор: новая ванна берет размер по стене, слив остается у края, размер можно поправить', () => {
+  let s = C.addRoom(C.emptyScheme(), 'v', 'Ванная', 1500, 2400);
+  const b = C.placeFixture(s, { type: 'bath' }, { x: 700, y: 2350 });
+  assert.deepEqual([b.w, b.side, b.x, b.clash], [1500, 'bottom', 750, undefined]);
+  assert.equal(C.placeFixture(s, { type: 'bath' }, { x: 1450, y: 1200 }).w, 1700, 'у длинной стены — обычная');
+  s = Object.assign({}, s, { fixtures: [Object.assign({ id: 'b', type: 'bath' }, b)] });
+  assert.equal(out(s, 'b', 'sewer').x, 1500 - 250);
+  s.pipes = [pipe('sewer', 'Ø50', [210, 210], [210, 2190], [1250, 2190])];
+  s = C.updateFixture(s, 'b', { w: 1200 });
+  assert.equal(out(s, 'b', 'sewer').x, 750 + 600 - 250);
+  assert.ok(!C.schemeTotals(s).missing.some(o => o.kind === 'sewer'), 'труба едет за сливом');
+  // Комнату сузили: ванна больше не помещается и это видно
+  assert.deepEqual(C.fixtureClash(C.resizeWall(C.updateFixture(s, 'b', { w: 1500 }), 'v', 0, 1400), Object.assign({}, s.fixtures[0], { w: 1500, x: 700 })), { wall: true });
 });
 
 test('схема: горячая слева, холодная справа, если стоять лицом к прибору, у любой стены', () => {
@@ -140,7 +173,7 @@ test('несколько комнат: новая встает через пер
   assert.deepEqual(d, { dx: -2500, dy: 1900 });
   s = C.moveRoom(s, 't', d.dx, d.dy);
   assert.deepEqual(roomPts(s, 't')[0], [0, 1900]);
-  s.fixtures.push(Object.assign({ id: 'u', type: 'toilet' }, C.placeFixture(s.rooms, 'toilet', { x: 60, y: 2500 })));
+  s.fixtures.push(Object.assign({ id: 'u', type: 'toilet' }, C.placeFixture(s, { type: 'toilet' }, { x: 60, y: 2500 })));
   assert.equal(s.fixtures[2].room, 't');
   const o = out(s, 'u', 'cold');
   s.pipes = [pipe('cold', 'Ø20', [150, 50], [50, 50], [o.x, o.y])];

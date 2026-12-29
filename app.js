@@ -14,7 +14,7 @@ const {
   isBirthday,
   PIPE_KINDS, FIXTURES, SCHEME_RESERVE, ROOM_NAMES, emptyScheme, migrateScheme,
   wallsOf, wallOf, wallDist, inRoom, boundsOf, isRect, addRoom, removeRoom, moveRoom, snapRoom, shiftWall, snapWallAt, resizeWall, notchWall,
-  placeFixture, seatOnWall, fixturePoint, fixtureOutlets, schemeOutlets, updateFixture,
+  placeFixture, seatOnWall, fixtureClash, fixtureBox, fixtureW, fixtureD, fixturePoint, fixtureOutlets, schemeOutlets, updateFixture,
   segsOf, segLen, pipeLen, nearestOnSeg, snapPoint, routePipe, cleanPts, schemeTotals, metersWithReserve,
   WATER_MATS, schemeParts, applySchemeParts,
 } = SantehCore;
@@ -578,8 +578,12 @@ const FIXTURE_ART = {
   riser: [],
 };
 // Имя пишется внутри прибора, а у маленького стояка — рядом, чтобы не закрыть выводы
-const namePoint = f => fixturePoint(f, 0, FIXTURES[f.type].d * (f.type === 'riser' ? 1.35 : .7));
-const fixtureShapes = type => [['r', -FIXTURES[type].w / 2, 0, FIXTURES[type].w, FIXTURES[type].d, 40]].concat(FIXTURE_ART[type]);
+const namePoint = f => fixturePoint(f, 0, fixtureD(f) * (f.type === 'riser' ? 1.35 : .7));
+function fixtureShapes(f) {
+  const t = FIXTURES[f.type], kw = fixtureW(f) / t.w, kd = fixtureD(f) / t.d; // рисунок тянется вместе с размером
+  return [['r', -t.w / 2, 0, t.w, t.d, 40]].concat(FIXTURE_ART[f.type]).map(q => [q[0], q[1] * kw, q[2] * kd, q[3] * kw, q[4] * kd, q[5]]);
+}
+const clashText = (f, c) => (c.other ? 'Здесь уже стоит ' + FIXTURES[c.other.type].name.toLowerCase() : FIXTURES[f.type].name + ': здесь не помещается');
 // Матрица из координат прибора в координаты плана
 const fixtureMatrix = f => { const o = fixturePoint(f, 0, 0), u = fixturePoint(f, 1, 0), v = fixturePoint(f, 0, 1); return [u.x - o.x, u.y - o.y, v.x - o.x, v.y - o.y, o.x, o.y]; };
 // Размер стены пишется снаружи, а если там соседняя комната — внутри; pad — отступ в мм
@@ -593,7 +597,7 @@ function roomCenter(room, s) {
   const b = boundsOf([room]), list = [];
   for (let i = 1; i < 10; i++) for (let j = 1; j < 10; j++) list.push({ x: b.x + b.w * i / 10, y: b.y + b.h * j / 10 });
   const lines = s.pipes.reduce((a, p) => a.concat(segsOf(p.pts)), []);
-  const boxes = s.fixtures.map(f => { const t = FIXTURES[f.type], q = fixturePoint(f, -t.w / 2, 0), e = fixturePoint(f, t.w / 2, t.d); return [{ x: Math.min(q.x, e.x), y: Math.min(q.y, e.y) }, { x: Math.max(q.x, e.x), y: Math.max(q.y, e.y) }]; });
+  const boxes = s.fixtures.map(fixtureBox).map(b2 => [{ x: b2.x0, y: b2.y0 }, { x: b2.x1, y: b2.y1 }]);
   const free = p => Math.min.apply(null, wallsOf(room).map(w => wallDist(p, w)).concat(lines.concat(boxes).map(g => { const n = nearestOnSeg(p, g); return Math.hypot(n.x - p.x, n.y - p.y); })));
   return list.filter(p => inRoom(room, p)).map(p => ({ p, d: free(p) })).sort((a, c) => c.d - a.d)[0].p;
 }
@@ -622,7 +626,7 @@ async function schemePicture(job, s) {
   s.rooms.forEach(r => { line(r.pts, true); g.fillStyle = '#fafbfc'; g.fill(); g.lineWidth = 9; g.strokeStyle = ink; g.stroke(); });
   s.fixtures.forEach(f => {
     const m = fixtureMatrix(f);
-    fixtureShapes(f.type).forEach((q, i) => {
+    fixtureShapes(f).forEach((q, i) => {
       g.save(); g.translate(X(0), Y(0)); g.scale(k, k); g.transform.apply(g, m);
       g.beginPath();
       if (q[0] === 'r') g.roundRect(q[1], q[2], q[3], q[4], q[5]); else g.ellipse(q[1], q[2], q[3], q[4], 0, 0, 7);
@@ -651,6 +655,7 @@ async function schemePicture(job, s) {
 
 const cmField = (label, val, set, ph) => html`<label class="field"><span class="lbl">${label}</span><input inputMode="decimal" autoComplete="off" value=${val} placeholder=${ph || ''} onChange=${e => set(e.target.value)} /></label>`;
 // Комната: новая или название и размер существующей. У комнаты сложной формы размеры меняются по стенам
+// Ошибка в окнах схемы пишется под заголовком: внизу ее закрывает клавиатура
 function RoomSheet({ room, name0, onSave, onDelete, onClose }) {
   const b = room && boundsOf([room]), sized = !room || isRect(room);
   const [name, setName] = useState(room ? room.name : name0);
@@ -660,12 +665,12 @@ function RoomSheet({ room, name0, onSave, onDelete, onClose }) {
   const v = { name: name.trim(), w: cmParse(w, 60, 2000), h: cmParse(h, 60, 2000) }, ok = v.name && (!sized || (v.w && v.h));
   return html`<${Sheet} onClose=${onClose} label="Комната">
     <h3>${room ? 'Комната' : 'Новая комната'}</h3>
+    ${err ? html`<p class="sch-err" role="alert">${err}</p>` : null}
     <form onSubmit=${e => { e.preventDefault(); if (ok) setErr(onSave(v) || ''); }}>
       <label class="field"><span class="lbl">Название</span><input autoComplete="off" value=${name} onChange=${e => setName(e.target.value)} /></label>
       <div class="sch-names">${ROOM_NAMES.map(n => html`<button type="button" key=${n} className="chip" onClick=${() => setName(n)}>${n}</button>`)}</div>
       ${sized ? html`<div class="sch-two">${cmField('Ширина, см', w, setW, '170')}${cmField('Длина, см', h, setH, '240')}</div>`
         : html`<p class="sub">Размеры этой комнаты меняются по стенам: нажмите на стену.</p>`}
-      ${err ? html`<p class="sch-err" role="alert">${err}</p>` : null}
       <button type="submit" className="btn primary block" disabled=${!ok}>${room ? 'Сохранить' : 'Добавить'}</button>
       ${onDelete ? html`<${ConfirmButton} label="Удалить комнату" confirmLabel="Удалить вместе с приборами?" className="btn danger" onConfirm=${onDelete} />` : null}
     </form>
@@ -691,6 +696,7 @@ function WallSheet({ scheme, room, wall, onSave, onClose }) {
   return html`<${Sheet} onClose=${onClose} label="Стена">
     <h3>Стена ${cmText(wall.len)} см</h3>
     <p class="sub">${room.name}</p>
+    ${err ? html`<p class="sch-err" role="alert">${err}</p>` : null}
     <form onSubmit=${submit}>
       ${cut ? null : cmField('Длина стены, см', len, setLen)}
       <div class="sch-two">
@@ -700,7 +706,6 @@ function WallSheet({ scheme, room, wall, onSave, onClose }) {
       ${cut ? html`${cmField(wall.flat ? 'Отступ от левого угла, см' : 'Отступ от верхнего угла, см', from, setFrom)}
         <div class="sch-two">${cmField('Ширина вдоль стены, см', width, setWidth)}${cmField('Глубина, см', depth, setDepth)}</div>
         ${cut === 'in' ? html`<p class="sub">Выступ от самого угла делает комнату Г-образной.</p>` : null}` : null}
-      ${err ? html`<p class="sch-err" role="alert">${err}</p>` : null}
       <button type="submit" className="btn primary block" disabled=${!ok}>${cut ? 'Добавить' : 'Сохранить'}</button>
     </form>
   </${Sheet}>`;
@@ -723,16 +728,21 @@ function RunSheet({ run, gap, onSave, onClose }) {
 function FixtureSheet({ wall, f, onSave, onDelete, onClose }) {
   const t = FIXTURES[f.type], outs = fixtureOutlets(f).filter(o => o.h != null);
   const [pos, setPos] = useState(cmText((wall.flat ? f.x : f.y) - wall.lo));
+  const [w, setW] = useState(cmText(fixtureW(f)));
+  const [d, setD] = useState(cmText(fixtureD(f)));
+  const [err, setErr] = useState('');
   const [flip, setFlip] = useState(!!f.flip);
   const [hs, setHs] = useState(() => outs.reduce((a, o) => Object.assign(a, { [o.kind]: cmText(o.h) }), {}));
-  const p = cmParse(pos, 0, 2000), heights = {};
+  const p = cmParse(pos, 0, 2000), size = f.type === 'riser' ? {} : { w: cmParse(w, 30, 300), d: cmParse(d, 30, 200) }, heights = {};
   outs.forEach(o => { heights[o.kind] = cmParse(hs[o.kind], 0, 400); });
-  const ok = p != null && outs.every(o => heights[o.kind] != null);
-  const save = e => { e.preventDefault(); if (ok) onSave(Object.assign(seatOnWall(wall, f.type, wall.flat ? { x: wall.lo + p } : { y: wall.lo + p }, false), { flip, h: heights })); };
+  const ok = p != null && Object.keys(size).every(q => size[q]) && outs.every(o => heights[o.kind] != null);
+  const save = e => { e.preventDefault(); if (ok) setErr(onSave(Object.assign(seatOnWall(wall, Object.assign({}, f, size), wall.flat ? { x: wall.lo + p } : { y: wall.lo + p }, false), size, { flip, h: heights })) || ''); };
   return html`<${Sheet} onClose=${onClose} label=${t.name}>
     <h3>${t.name}</h3>
+    ${err ? html`<p class="sch-err" role="alert">${err}</p>` : null}
     <form onSubmit=${save}>
       ${cmField(wall.flat ? 'От левого угла стены до середины, см' : 'От верхнего угла стены до середины, см', pos, setPos)}
+      ${f.type === 'riser' ? null : html`<div class="sch-two">${cmField('Ширина вдоль стены, см', w, setW)}${cmField('Глубина, см', d, setD)}</div>`}
       ${outs.length ? html`<div class="field"><span class="lbl">Высота выводов от пола, см</span>
         <div class="sch-two">${outs.map(o => html`<label key=${o.kind} class=${'field sch-h ' + o.kind}><span>${PIPE_KINDS[o.kind].name}</span>
           <input inputMode="decimal" autoComplete="off" value=${hs[o.kind]} onChange=${e => setHs(x => Object.assign({}, x, { [o.kind]: e.target.value }))} /></label>`)}</div></div>` : null}
@@ -744,7 +754,7 @@ function FixtureSheet({ wall, f, onSave, onDelete, onClose }) {
 }
 
 // Детали по схеме: из чего вода, что и сколько попадет в список
-function PartsSheet({ job, scheme, missing, onMat, onSave, onClose }) {
+function PartsSheet({ job, scheme, missing, misfit, onMat, onSave, onClose }) {
   const { parts, extra, bad } = useMemo(() => schemeParts(scheme), [scheme]), next = applySchemeParts(job.items, parts, 0);
   const sent = job.items.some(i => i.sch), same = JSON.stringify(next) === JSON.stringify(job.items);
   const gone = job.items.filter(i => i.sch && !parts.some(p => i.key === p.pid + '|' + p.size));
@@ -753,6 +763,7 @@ function PartsSheet({ job, scheme, missing, onMat, onSave, onClose }) {
   return html`<${Sheet} onClose=${onClose} label="Детали по схеме">
     <h3>Детали по схеме</h3>
     <div class="field"><span class="lbl">Трубы для воды</span><div class="sch-two">${Object.keys(WATER_MATS).map(m => html`<button type="button" key=${m} className="btn" aria-pressed=${(scheme.mat || 'ppr') === m} onClick=${() => onMat(m)}>${WATER_MATS[m].name}</button>`)}</div></div>
+    ${misfit ? html`<p class="sch-warn">Стоит не на месте: ${misfit}. Переставьте на схеме, иначе длина труб будет неверной.</p>` : null}
     ${missing.length ? html`<p class="sch-warn">Не подключено: ${missing.length}. На эти выводы трубы и фитинги не посчитаны.</p>` : null}
     ${bad.map(q => html`<p key=${q.kind + q.size} class="sch-warn">${PIPE_KINDS[q.kind].name} ${q.size}: нет такого диаметра у материала «${WATER_MATS[scheme.mat || 'ppr'].name}». Труба не посчитана: выберите на схеме другой размер.</p>`)}
     ${parts.length ? html`<ul class="sch-parts">${parts.map(p => line(p, inList(p)))}</ul>` : html`<p class="sub">Проведите трубы на схеме, и здесь появятся детали.</p>`}
@@ -774,6 +785,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
   const [draw, setDraw] = useState(null); // труба, которую ведут: шаги — точки после каждого касания
   const [cur, setCur] = useState(null); // куда встанет точка или прибор, пока палец на экране
   const [live, setLive] = useState(null); // схема, пока тянут прибор, стену или комнату: { scheme, hint }
+  const [note, setNote] = useState(''); // почему прибор не встал: видно до следующего касания
   const [win, setWin] = useState(empty ? { type: 'room' } : null);
   const [undoN, setUndoN] = useState(0);
   const touches = useRef(new Map()), press = useRef(null), pinch = useRef(null);
@@ -832,12 +844,12 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
   const inFixture = (f, p) => {
     const o = fixturePoint(f, 0, 0), u = fixturePoint(f, 1, 0), v = fixturePoint(f, 0, 1), dx = p.x - o.x, dy = p.y - o.y;
     const du = dx * (u.x - o.x) + dy * (u.y - o.y), dv = dx * (v.x - o.x) + dy * (v.y - o.y);
-    return Math.abs(du) <= FIXTURES[f.type].w / 2 && dv >= 0 && dv <= FIXTURES[f.type].d;
+    return Math.abs(du) <= fixtureW(f) / 2 && dv >= 0 && dv <= fixtureD(f);
   };
   const hitPipe = p => s.pipes.map(q => ({ q, d: Math.min.apply(null, segsOf(q.pts).map(g => { const n = nearestOnSeg(p, g); return Math.hypot(n.x - p.x, n.y - p.y); })) }))
     .filter(h => h.d <= 16 / k).sort((a, c) => a.d - c.d)[0];
   const hitWall = p => s.rooms.reduce((a, r) => a.concat(wallsOf(r).map(w => ({ room: r, w, d: wallDist(p, w) }))), []).filter(h => h.d <= 16 / k).sort((a, c) => a.d - c.d)[0];
-  const preview = p => (isPipe ? snapPoint(s, tool, p, last, tol) : Object.assign({ type: placing }, placeFixture(s.rooms, placing, p)));
+  const preview = p => (isPipe ? snapPoint(s, tool, p, last, tol) : Object.assign({ type: placing }, placeFixture(s, { type: placing }, p)));
   const posHint = (rooms, f) => { const w = wallOf(rooms.find(r => r.id === f.room), f); return FIXTURES[f.type].name + ': ' + cmText((w.flat ? f.x : f.y) - w.lo) + ' см от ' + (w.flat ? 'левого' : 'верхнего') + ' угла до середины'; };
 
   const cancelPress = () => { press.current = null; setCur(null); setLive(null); };
@@ -855,6 +867,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
     if (pinch.current || touches.current.size > 2) return;
     const at = px(e), p = mm(at), pr = { at, p, from: { k, ox, oy } };
     press.current = pr;
+    setNote('');
     if (isPipe || placing) { setCur(preview(p)); return; }
     if (inRooms) {
       const h = hitWall(p);
@@ -883,8 +896,11 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
     const dx = p.x - pr.p.x, dy = p.y - pr.p.y;
     if (pr.f) {
       // Тянем за то место, за которое взяли
-      const to = placeFixture(s.rooms, pr.f.type, { x: pr.f.x + dx, y: pr.f.y + dy }), near = placeFixture(s.rooms, pr.f.type, p);
-      const put = to.side === pr.f.side && to.room === near.room && near.side === to.side ? to : near, next = updateFixture(s, pr.f.id, put);
+      const to = placeFixture(s, pr.f, { x: pr.f.x + dx, y: pr.f.y + dy }), near = placeFixture(s, pr.f, p);
+      const put = to.side === pr.f.side && to.room === near.room && near.side === to.side ? to : near;
+      // Сюда не встанет: место показывает красный контур, прибор ждет на последнем подходящем
+      if (put.clash) { setLive(l => ({ scheme: l ? l.scheme : s, ghostF: Object.assign({}, pr.f, put), hint: clashText(pr.f, put.clash) })); return; }
+      const next = updateFixture(s, pr.f.id, put);
       setLive({ scheme: next, hint: posHint(next.rooms, next.fixtures.find(f => f.id === pr.f.id)) });
     } else if (pr.wall) {
       const w = pr.wall.w, id = pr.room.id, to = snapWallAt(s, id, w, w.at + (w.flat ? dy : dx), 12 / k, true), next = shiftWall(s, id, w.i, to - w.at);
@@ -910,6 +926,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
     const c = preview(mm(px(e)));
     setCur(null);
     if (placing) {
+      if (c.clash) { setNote(clashText(c, c.clash) + '. Коснитесь другого места'); return; }
       commit(Object.assign({}, s, { fixtures: s.fixtures.concat(Object.assign({ id: uid() }, c)) }));
       setTool('hand');
       return;
@@ -927,6 +944,8 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
 
   const v = live ? live.scheme : s;
   const totals = useMemo(() => schemeTotals(v), [v]);
+  // Комнату уменьшили или прибор вырос — прибор подсвечивается, пока его не переставят
+  const misfit = useMemo(() => v.fixtures.filter(f => fixtureClash(v, f)), [v]), misfitText = misfit.map(f => FIXTURES[f.type].name.toLowerCase()).join(', ');
   // Вывод закрашен, если к нему подошла труба (у стояка — если от него хоть одна идет)
   const joined = o => (o.h != null ? !totals.missing.some(m => m.f === o.f && m.kind === o.kind) : v.pipes.some(p => p.kind === o.kind && p.pts.some(q => q.x === o.x && q.y === o.y)));
   const route = cur && isPipe && last ? [last].concat(routePipe(s.rooms, last, cur)) : null;
@@ -936,17 +955,19 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
   const path = list => list.map((p, i) => (i ? 'L' : 'M') + X(p.x).toFixed(1) + ' ' + Y(p.y).toFixed(1)).join('');
   const labels = list => segsOf(list).filter(g => segLen(g) * k > 34).map((g, i) => html`<text key=${i} class="sch-len" x=${X((g[0].x + g[1].x) / 2)} y=${Y((g[0].y + g[1].y) / 2) + (g[0].y === g[1].y ? 18 : 4)}>${mText(segLen(g))}</text>`);
   const hint = empty ? '' : live ? live.hint
-    : cur && placing ? posHint(s.rooms, cur)
+    : cur && placing ? (cur.clash ? clashText(cur, cur.clash) : posHint(s.rooms, cur))
+    : note ? note
     : route ? 'Участок ' + mText(pipeLen(route)) + (cur.on === 'outlet' ? ', до вывода' : cur.on === 'pipe' ? ', врезка в трубу' : '')
     : cur ? { outlet: 'Начало от вывода', pipe: 'Начало от трубы: врезка', free: 'Начало с этого места' }[cur.on]
     : draw ? 'Теперь поворот или конец трубы. Закончить на свободном месте - «Готово»'
     : isPipe ? 'Коснитесь места, откуда идет труба: стояк, вывод прибора или другая труба'
     : placing ? FIXTURES[placing].name + ': коснитесь нужной стены'
     : inRooms ? 'Нажмите на стену или комнату, чтобы изменить. Их можно и тянуть'
+    : misfit.length ? 'Не помещается: ' + misfitText + '. Перетащите или нажмите, чтобы изменить размер'
     : !s.fixtures.length ? 'Сначала поставьте стояк и приборы, потом проведите трубы'
     : 'Нажмите на прибор или трубу, чтобы изменить. Двумя пальцами - приблизить';
-  const drawFixture = (f, ghost) => html`<g key=${f.id || 'ghost'} class=${'sch-f' + (ghost ? ' ghost' : '')} transform=${`translate(${ox} ${oy}) scale(${k}) matrix(${fixtureMatrix(f).join(' ')})`}>
-    ${fixtureShapes(f.type).map((q, i) => (q[0] === 'r' ? html`<rect key=${i} class=${i ? '' : 'body'} x=${q[1]} y=${q[2]} width=${q[3]} height=${q[4]} rx=${q[5]}/>` : html`<ellipse key=${i} cx=${q[1]} cy=${q[2]} rx=${q[3]} ry=${q[4]}/>`))}</g>`;
+  const drawFixture = (f, ghost) => html`<g key=${f.id || 'ghost'} class=${'sch-f' + (ghost ? ' ghost' : '') + ((ghost ? f.clash : misfit.includes(f)) ? ' bad' : '')} transform=${`translate(${ox} ${oy}) scale(${k}) matrix(${fixtureMatrix(f).join(' ')})`}>
+    ${fixtureShapes(f).map((q, i) => (q[0] === 'r' ? html`<rect key=${i} class=${i ? '' : 'body'} x=${q[1]} y=${q[2]} width=${q[3]} height=${q[4]} rx=${q[5]}/>` : html`<ellipse key=${i} cx=${q[1]} cy=${q[2]} rx=${q[3]} ry=${q[4]}/>`))}</g>`;
   const place = (p, cls, text, key) => html`<text key=${key} class=${cls} x=${X(p.x)} y=${Y(p.y) + 4}>${text}</text>`;
   const addName = ROOM_NAMES.find(n => !s.rooms.some(r => r.name === n)) || 'Комната';
   const picture = async () => { if (draw) finish(); onPicture(await schemePicture(job, s)); };
@@ -956,7 +977,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
       <div class="sch-title"><b>Схема разводки</b><span>${job.name}</span></div>
       <button type="button" className="btn sch-send" disabled=${empty} onClick=${picture}>Отправить</button>
     </header>
-    <p class=${'sch-hint' + (cur || live ? ' live' : '')} aria-live="polite">${hint}</p>
+    <p class=${'sch-hint' + (cur || live ? ' live' : '') + ((cur && cur.clash) || (live && (live.ghost || live.ghostF)) || (!cur && !live && (note || misfit.length)) ? ' warn' : '')} aria-live="polite">${hint}</p>
     <div class="sch-box" ref=${box}>
       <svg ref=${svg} width=${size.w} height=${size.h} onPointerDown=${onDown} onPointerMove=${onMove} onPointerUp=${onUp} onPointerCancel=${onCancel} onTouchEnd=${noClick} onPointerLeave=${() => { if (!press.current) setCur(null); }}>
         ${!empty && size.w ? html`
@@ -968,8 +989,9 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
           ${schemeOutlets(v).map(o => html`<circle key=${o.f + o.kind} class=${'sch-o ' + o.kind + (joined(o) ? ' on' : '') + (isPipe && tool !== o.kind ? ' dim' : '')} cx=${X(o.x)} cy=${Y(o.y)} r=${isPipe && tool === o.kind ? 8 : 4.5}/>`)}
           </g>
           ${v.rooms.map(r => (v.rooms.length > 1 || inRooms ? place(roomCenter(r, v), 'sch-room-name', r.name, r.id) : null))}
-          ${v.fixtures.filter(f => FIXTURES[f.type].w * k > 30).map(f => place(namePoint(f), 'sch-name', FIXTURES[f.type].name, f.id))}
+          ${v.fixtures.filter(f => fixtureW(f) * k > 30).map(f => place(namePoint(f), 'sch-name', FIXTURES[f.type].name, f.id))}
           ${inRooms || (v.rooms.length === 1 && isRect(v.rooms[0])) ? v.rooms.map(r => wallsOf(r).filter(w => w.len * k > 24 && (inRooms || w.side === 'top' || w.side === 'left')).map(w => place(wallLabel(v.rooms, w, 17 / k), 'sch-dim', cmText(w.len), r.id + w.i))) : null}
+          ${live && live.ghostF ? drawFixture(live.ghostF, true) : null}
           ${live && live.ghost ? html`<path class="sch-ghost" d=${path(live.ghost) + 'Z'}/>` : null}
           ${sel ? labels(sel.pts) : null}
           ${pts ? html`<path class=${'sch-p now ' + draw.kind} d=${path(pts)}/>${pts.map((p, i) => html`<circle key=${i} class=${'sch-o on ' + draw.kind} cx=${X(p.x)} cy=${Y(p.y)} r="5"/>`)}${labels(pts)}` : null}
@@ -1014,7 +1036,10 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
       <div class="sch-add">${Object.keys(FIXTURES).map(t => html`<button type="button" key=${t} className="btn" onClick=${() => { setWin(null); setTool('place:' + t); }}>${FIXTURES[t].name}</button>`)}</div>
     </${Sheet}>` : null}
     ${selF ? html`<${FixtureSheet} key=${selF.id} f=${selF} wall=${wallOf(s.rooms.find(r => r.id === selF.room), selF)} onClose=${closeWin}
-      onSave=${patch => { commit(updateFixture(s, selF.id, patch)); setWin(null); }}
+      onSave=${patch => {
+        const c = fixtureClash(s, Object.assign({}, selF, patch));
+        if (c) return clashText(selF, c) + '. Измените размер или расстояние';
+        commit(updateFixture(s, selF.id, patch)); setWin(null); return ''; }}
       onDelete=${() => { commit(Object.assign({}, s, { fixtures: s.fixtures.filter(f => f.id !== selF.id) })); setWin(null); }} />` : null}
     ${sel ? html`<${Sheet} onClose=${closeWin} label="Труба">
       <h3>${PIPE_KINDS[sel.kind].name}, ${sel.size}</h3>
@@ -1023,7 +1048,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
         onClick=${() => { if (z !== sel.size) commit(Object.assign({}, s, { pipes: s.pipes.map(p => (p === sel ? Object.assign({}, p, { size: z }) : p)) })); }}>${z}</button>`)}</div>
       <button type="button" className="btn danger" onClick=${() => { commit(Object.assign({}, s, { pipes: s.pipes.filter(p => p !== sel) })); setWin(null); }}>Убрать трубу</button>
     </${Sheet}>` : null}
-    ${win && win.type === 'parts' ? html`<${PartsSheet} job=${job} scheme=${s} missing=${totals.missing} onClose=${closeWin}
+    ${win && win.type === 'parts' ? html`<${PartsSheet} job=${job} scheme=${s} missing=${totals.missing} misfit=${misfitText} onClose=${closeWin}
       onMat=${mat => onChange(Object.assign({}, s, { mat }))} onSave=${parts => { onParts(parts); setWin(null); }} />` : null}
     ${win && win.type === 'totals' ? html`<${Sheet} onClose=${closeWin} label="Сколько трубы">
       <h3>Сколько трубы</h3>
