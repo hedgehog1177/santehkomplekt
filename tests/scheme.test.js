@@ -60,6 +60,24 @@ test('прибор: новая ванна берет размер по стен�
   assert.deepEqual(C.fixtureClash(C.resizeWall(C.updateFixture(s, 'b', { w: 1500 }), 'v', 0, 1400), Object.assign({}, s.fixtures[0], { w: 1500, x: 700 })), { wall: true });
 });
 
+test('прибор: новый сразу встает на свободное видимое место, не на трубы и не на другие приборы', () => {
+  const s = kv45(), all = { x0: -10, y0: -10, x1: 2410, y1: 3510 };
+  const put = (type, view) => { const at = C.freePlace(s, type, view || all); return at && Object.assign({ type }, at); };
+  Object.keys(C.FIXTURES).forEach(type => {
+    const f = put(type);
+    assert.equal(C.fixtureClash(s, f), null, type);
+  });
+  const b = C.fixtureBox(put('washer'));
+  assert.ok(!s.pipes.some(p => p.pts.some(q => q.x > b.x0 && q.x < b.x1 && q.y > b.y0 && q.y < b.y1)));
+  // Приближен туалет: унитаз встает в нем, хотя в ванной места больше
+  assert.equal(put('sink', { x0: -10, y0: 2050, x1: 1000, y1: 3510 }).room, 't');
+  assert.equal(put('shower', { x0: 0, y0: 0, x1: 500, y1: 500 }), null, 'в видимой части тесно');
+  const empty = C.addRoom(C.emptyScheme(), 'v', '', 1500, 2400), view = { x0: 0, y0: 0, x1: 1500, y1: 2400 };
+  assert.equal(C.freePlace(empty, 'bath', view).w, 1700);
+  const r = C.freePlace(empty, 'riser', view);
+  assert.ok([150, 1350].includes(r.x) || [150, 2250].includes(r.y), 'стояк в углу');
+});
+
 test('схема: горячая слева, холодная справа, если стоять лицом к прибору, у любой стены', () => {
   const at = side => { const o = C.fixtureOutlets({ id: 'x', type: 'sink', side, x: 900, y: 900 }); return { h: o.find(q => q.kind === 'hot'), c: o.find(q => q.kind === 'cold') }; };
   assert.ok(at('top').h.x < at('top').c.x);

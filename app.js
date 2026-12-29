@@ -14,7 +14,7 @@ const {
   isBirthday,
   PIPE_KINDS, FIXTURES, SCHEME_RESERVE, ROOM_NAMES, emptyScheme, migrateScheme,
   wallsOf, wallOf, wallDist, inRoom, boundsOf, isRect, addRoom, removeRoom, moveRoom, snapRoom, shiftWall, snapWallAt, resizeWall, notchWall,
-  placeFixture, seatOnWall, fixtureClash, fixtureBox, fixtureW, fixtureD, fixturePoint, fixtureOutlets, schemeOutlets, updateFixture,
+  placeFixture, freePlace, seatOnWall, fixtureClash, fixtureBox, fixtureW, fixtureD, fixturePoint, fixtureOutlets, schemeOutlets, updateFixture,
   segsOf, segLen, pipeLen, nearestOnSeg, snapPoint, routePipe, cleanPts, schemeTotals, metersWithReserve,
   WATER_MATS, schemeParts, applySchemeParts,
 } = SantehCore;
@@ -780,11 +780,12 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
   const box = useRef(null), svg = useRef(null), past = useRef([]);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [view, setView] = useState(null); // масштаб и сдвиг после приближения; null — весь план
-  const [tool, setTool] = useState('hand'); // hand, rooms, вид трубы или place:<тип прибора>
+  const [tool, setTool] = useState('hand'); // hand, rooms или вид трубы
   const [sizes, setSizes] = useState(() => KINDS.reduce((a, k) => Object.assign(a, { [k]: PIPE_KINDS[k].sizes[0] }), {}));
   const [draw, setDraw] = useState(null); // труба, которую ведут: шаги — точки после каждого касания
-  const [cur, setCur] = useState(null); // куда встанет точка или прибор, пока палец на экране
+  const [cur, setCur] = useState(null); // куда встанет точка трубы, пока палец на экране
   const [live, setLive] = useState(null); // схема, пока тянут прибор, стену или комнату: { scheme, hint }
+  const [fresh, setFresh] = useState(null); // только что добавленный прибор: его ставят на место касанием или тянут
   const [note, setNote] = useState(''); // почему прибор не встал: видно до следующего касания
   const [win, setWin] = useState(empty ? { type: 'room' } : null);
   const [undoN, setUndoN] = useState(0);
@@ -805,7 +806,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
   useEffect(() => { Platform.setBackHandler(win ? () => closers.current.win() : null, 1); }, [!!win]);
 
   const commit = next => { if (!empty) past.current.push(s); setUndoN(past.current.length); onChange(next); };
-  const isPipe = KINDS.includes(tool), placing = tool.startsWith('place:') ? tool.slice(6) : null, inRooms = tool === 'rooms';
+  const isPipe = KINDS.includes(tool), inRooms = tool === 'rooms', newF = tool === 'hand' && s.fixtures.find(f => f.id === fresh);
   const pts = draw ? draw.steps[draw.steps.length - 1] : null;
   const last = pts && pts[pts.length - 1];
   const finish = (d = draw) => {
@@ -813,7 +814,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
     if (list && list.length > 1) commit(Object.assign({}, s, { pipes: s.pipes.concat({ id: uid(), kind: d.kind, size: d.size, pts: list }) }));
     setDraw(null); setCur(null);
   };
-  const pickTool = t => { if (draw) finish(); setCur(null); setTool(x => (x === t ? 'hand' : t)); };
+  const pickTool = t => { if (draw) finish(); setCur(null); setFresh(null); setNote(''); setTool(x => (x === t ? 'hand' : t)); };
   const undo = () => {
     if (draw) { setDraw(draw.steps.length > 1 ? Object.assign({}, draw, { steps: draw.steps.slice(0, -1) }) : null); return; }
     const prev = past.current.pop();
@@ -849,7 +850,24 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
   const hitPipe = p => s.pipes.map(q => ({ q, d: Math.min.apply(null, segsOf(q.pts).map(g => { const n = nearestOnSeg(p, g); return Math.hypot(n.x - p.x, n.y - p.y); })) }))
     .filter(h => h.d <= 16 / k).sort((a, c) => a.d - c.d)[0];
   const hitWall = p => s.rooms.reduce((a, r) => a.concat(wallsOf(r).map(w => ({ room: r, w, d: wallDist(p, w) }))), []).filter(h => h.d <= 16 / k).sort((a, c) => a.d - c.d)[0];
-  const preview = p => (isPipe ? snapPoint(s, tool, p, last, tol) : Object.assign({ type: placing }, placeFixture(s, { type: placing }, p)));
+  const preview = p => snapPoint(s, tool, p, last, tol);
+  // Новый прибор сразу встает на свободное место в видимой части плана, а если там тесно — на всем плане
+  const addFixture = type => {
+    const a = mm({ x: 6, y: 6 }), b = mm({ x: size.w - 6, y: size.h - 6 });
+    let at = freePlace(s, type, { x0: a.x, y0: a.y, x1: b.x, y1: b.y });
+    if (!at) {
+      const all = boundsOf(s.rooms);
+      at = freePlace(s, type, { x0: all.x, y0: all.y, x1: all.x + all.w, y1: all.y + all.h });
+      if (at) setView(null);
+    }
+    setWin(null); setTool('hand');
+    if (!at) { setNote(FIXTURES[type].name + ': на плане нет свободного места'); setFresh(null); return; }
+    const f = Object.assign({ id: uid(), type }, at);
+    setNote(''); setFresh(f.id);
+    commit(Object.assign({}, s, { fixtures: s.fixtures.concat(f) }));
+  };
+  // Новая ванна подбирает размер и на новом месте
+  const asNew = f => (f.id === fresh ? Object.assign({}, f, { auto: true }) : f);
   const posHint = (rooms, f) => { const w = wallOf(rooms.find(r => r.id === f.room), f); return FIXTURES[f.type].name + ': ' + cmText((w.flat ? f.x : f.y) - w.lo) + ' см от ' + (w.flat ? 'левого' : 'верхнего') + ' угла до середины'; };
 
   const cancelPress = () => { press.current = null; setCur(null); setLive(null); };
@@ -868,7 +886,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
     const at = px(e), p = mm(at), pr = { at, p, from: { k, ox, oy } };
     press.current = pr;
     setNote('');
-    if (isPipe || placing) { setCur(preview(p)); return; }
+    if (isPipe) { setCur(preview(p)); return; }
     if (inRooms) {
       const h = hitWall(p);
       pr.wall = h; pr.room = h ? h.room : s.rooms.find(r => inRoom(r, p));
@@ -877,7 +895,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
     const pipe = hitPipe(p);
     pr.f = s.fixtures.slice().reverse().find(q => inFixture(q, p));
     // На приборе труба выбирается, только если попали точно в нее
-    pr.pipe = pipe && (!pr.f || pipe.d <= 8 / k) ? pipe.q : null;
+    pr.pipe = pipe && !newF && (!pr.f || pipe.d <= 8 / k) ? pipe.q : null;
   };
   const onMove = e => {
     if (empty) return;
@@ -890,13 +908,13 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
       return;
     }
     const p = mm(at);
-    if (isPipe || placing) { if (pr || e.pointerType === 'mouse') setCur(preview(p)); return; }
+    if (isPipe) { if (pr || e.pointerType === 'mouse') setCur(preview(p)); return; }
     if (!pr || (!pr.moved && Math.hypot(at.x - pr.at.x, at.y - pr.at.y) < 8)) return;
     pr.moved = true;
     const dx = p.x - pr.p.x, dy = p.y - pr.p.y;
     if (pr.f) {
       // Тянем за то место, за которое взяли
-      const to = placeFixture(s, pr.f, { x: pr.f.x + dx, y: pr.f.y + dy }), near = placeFixture(s, pr.f, p);
+      const to = placeFixture(s, asNew(pr.f), { x: pr.f.x + dx, y: pr.f.y + dy }), near = placeFixture(s, asNew(pr.f), p);
       const put = to.side === pr.f.side && to.room === near.room && near.side === to.side ? to : near;
       // Сюда не встанет: место показывает красный контур, прибор ждет на последнем подходящем
       if (put.clash) { setLive(l => ({ scheme: l ? l.scheme : s, ghostF: Object.assign({}, pr.f, put), hint: clashText(pr.f, put.clash) })); return; }
@@ -919,18 +937,18 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
     const pr = press.current;
     press.current = null;
     if (empty || !pr) return;
-    if (live) { if (live.scheme !== s) commit(live.scheme); setLive(null); return; }
+    if (live) { if (live.scheme !== s) { commit(live.scheme); if (pr.f && pr.f.id === fresh) setFresh(null); } setLive(null); return; }
     if (pr.moved) return;
     if (inRooms) { if (pr.wall) setWin({ type: 'wall', room: pr.room.id, i: pr.wall.w.i }); else if (pr.room) setWin({ type: 'room', id: pr.room.id }); return; }
-    if (!isPipe && !placing) { if (pr.pipe) setWin({ type: 'pipe', id: pr.pipe.id }); else if (pr.f) setWin({ type: 'fixture', id: pr.f.id }); return; }
-    const c = preview(mm(px(e)));
-    setCur(null);
-    if (placing) {
-      if (c.clash) { setNote(clashText(c, c.clash) + '. Коснитесь другого места'); return; }
-      commit(Object.assign({}, s, { fixtures: s.fixtures.concat(Object.assign({ id: uid() }, c)) }));
-      setTool('hand');
+    if (newF && !pr.f) {
+      const at = placeFixture(s, asNew(newF), pr.p);
+      if (at.clash) { setNote(clashText(newF, at.clash) + '. Коснитесь другого места'); return; }
+      commit(updateFixture(s, newF.id, at)); setFresh(null);
       return;
     }
+    if (!isPipe) { if (pr.pipe) setWin({ type: 'pipe', id: pr.pipe.id }); else if (pr.f) setWin({ type: 'fixture', id: pr.f.id }); return; }
+    const c = preview(mm(px(e)));
+    setCur(null);
     const q = { x: c.x, y: c.y };
     if (!draw) { setDraw({ kind: tool, size: sizes[tool], steps: [[q]] }); return; }
     if (q.x === last.x && q.y === last.y) return;
@@ -955,18 +973,17 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
   const path = list => list.map((p, i) => (i ? 'L' : 'M') + X(p.x).toFixed(1) + ' ' + Y(p.y).toFixed(1)).join('');
   const labels = list => segsOf(list).filter(g => segLen(g) * k > 34).map((g, i) => html`<text key=${i} class="sch-len" x=${X((g[0].x + g[1].x) / 2)} y=${Y((g[0].y + g[1].y) / 2) + (g[0].y === g[1].y ? 18 : 4)}>${mText(segLen(g))}</text>`);
   const hint = empty ? '' : live ? live.hint
-    : cur && placing ? (cur.clash ? clashText(cur, cur.clash) : posHint(s.rooms, cur))
     : note ? note
+    : newF ? newF.type === 'riser' ? 'Стояк: перетащите в свой угол или коснитесь нужной стены' : FIXTURES[newF.type].name + ': перетащите на место или коснитесь нужной стены'
     : route ? 'Участок ' + mText(pipeLen(route)) + (cur.on === 'outlet' ? ', до вывода' : cur.on === 'pipe' ? ', врезка в трубу' : '')
     : cur ? { outlet: 'Начало от вывода', pipe: 'Начало от трубы: врезка', free: 'Начало с этого места' }[cur.on]
     : draw ? 'Теперь поворот или конец трубы. Закончить на свободном месте - «Готово»'
     : isPipe ? 'Коснитесь места, откуда идет труба: стояк, вывод прибора или другая труба'
-    : placing ? FIXTURES[placing].name + ': коснитесь нужной стены'
     : inRooms ? 'Нажмите на стену или комнату, чтобы изменить. Их можно и тянуть'
     : misfit.length ? 'Не помещается: ' + misfitText + '. Перетащите или нажмите, чтобы изменить размер'
     : !s.fixtures.length ? 'Сначала поставьте стояк и приборы, потом проведите трубы'
     : 'Нажмите на прибор или трубу, чтобы изменить. Двумя пальцами - приблизить';
-  const drawFixture = (f, ghost) => html`<g key=${f.id || 'ghost'} class=${'sch-f' + (ghost ? ' ghost' : '') + ((ghost ? f.clash : misfit.includes(f)) ? ' bad' : '')} transform=${`translate(${ox} ${oy}) scale(${k}) matrix(${fixtureMatrix(f).join(' ')})`}>
+  const drawFixture = (f, ghost) => html`<g key=${f.id || 'ghost'} class=${'sch-f' + (ghost ? ' ghost' : '') + ((ghost ? f.clash : misfit.includes(f)) ? ' bad' : '') + (!ghost && newF && f.id === fresh ? ' fresh' : '')} transform=${`translate(${ox} ${oy}) scale(${k}) matrix(${fixtureMatrix(f).join(' ')})`}>
     ${fixtureShapes(f).map((q, i) => (q[0] === 'r' ? html`<rect key=${i} class=${i ? '' : 'body'} x=${q[1]} y=${q[2]} width=${q[3]} height=${q[4]} rx=${q[5]}/>` : html`<ellipse key=${i} cx=${q[1]} cy=${q[2]} rx=${q[3]} ry=${q[4]}/>`))}</g>`;
   const place = (p, cls, text, key) => html`<text key=${key} class=${cls} x=${X(p.x)} y=${Y(p.y) + 4}>${text}</text>`;
   const addName = ROOM_NAMES.find(n => !s.rooms.some(r => r.name === n)) || 'Комната';
@@ -977,7 +994,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
       <div class="sch-title"><b>Схема разводки</b><span>${job.name}</span></div>
       <button type="button" className="btn sch-send" disabled=${empty} onClick=${picture}>Отправить</button>
     </header>
-    <p class=${'sch-hint' + (cur || live ? ' live' : '') + ((cur && cur.clash) || (live && (live.ghost || live.ghostF)) || (!cur && !live && (note || misfit.length)) ? ' warn' : '')} aria-live="polite">${hint}</p>
+    <p class=${'sch-hint' + (cur || live || (newF && !note) ? ' live' : '') + ((live && (live.ghost || live.ghostF)) || (!cur && !live && (note || (misfit.length && !newF))) ? ' warn' : '')} aria-live="polite">${hint}</p>
     <div class="sch-box" ref=${box}>
       <svg ref=${svg} width=${size.w} height=${size.h} onPointerDown=${onDown} onPointerMove=${onMove} onPointerUp=${onUp} onPointerCancel=${onCancel} onTouchEnd=${noClick} onPointerLeave=${() => { if (!press.current) setCur(null); }}>
         ${!empty && size.w ? html`
@@ -996,8 +1013,8 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
           ${sel ? labels(sel.pts) : null}
           ${pts ? html`<path class=${'sch-p now ' + draw.kind} d=${path(pts)}/>${pts.map((p, i) => html`<circle key=${i} class=${'sch-o on ' + draw.kind} cx=${X(p.x)} cy=${Y(p.y)} r="5"/>`)}${labels(pts)}` : null}
           ${route ? html`<path class=${'sch-p next ' + tool} d=${path(route)}/>` : null}
-          ${cur && isPipe ? html`<path class="sch-cross" d=${`M0 ${Y(cur.y)}H${size.w}M${X(cur.x)} 0V${size.h}`}/><circle class=${'sch-aim ' + tool + (cur.on !== 'free' ? ' hit' : '')} cx=${X(cur.x)} cy=${Y(cur.y)} r="13"/>` : null}
-          ${cur && placing ? drawFixture(cur, true) : null}` : null}
+          ${cur ? html`<path class="sch-cross" d=${`M0 ${Y(cur.y)}H${size.w}M${X(cur.x)} 0V${size.h}`}/><circle class=${'sch-aim ' + tool + (cur.on !== 'free' ? ' hit' : '')} cx=${X(cur.x)} cy=${Y(cur.y)} r="13"/>` : null}
+` : null}
       </svg>
       ${view && !empty ? html`<button type="button" className="btn sch-fit" onClick=${() => setView(null)}>Весь план</button>` : null}
     </div>
@@ -1016,7 +1033,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
         <button type="button" className="btn" aria-pressed=${inRooms} onClick=${() => pickTool('rooms')}>Комнаты</button>
         <button type="button" className="btn" onClick=${() => { if (draw) finish(); setTool('hand'); setWin({ type: 'add' }); }}>+ Прибор</button>
         <button type="button" className="btn" disabled=${!draw && !undoN} onClick=${undo}>Отменить</button>
-        <button type="button" className="btn primary" disabled=${!isPipe && !inRooms} onClick=${() => { finish(); setTool('hand'); }}>Готово</button>
+        <button type="button" className="btn primary" disabled=${!isPipe && !inRooms && !newF} onClick=${() => { finish(); setTool('hand'); setFresh(null); setNote(''); }}>Готово</button>
       </div>
     </div>`}
 
@@ -1033,7 +1050,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
     ${win && win.type === 'run' ? html`<${RunSheet} run=${s.run} gap=${s.gap} onClose=${closeWin} onSave=${q => { commit(Object.assign({}, s, q)); setWin(null); }} />` : null}
     ${win && win.type === 'add' ? html`<${Sheet} onClose=${closeWin} label="Что поставить">
       <h3>Что поставить</h3>
-      <div class="sch-add">${Object.keys(FIXTURES).map(t => html`<button type="button" key=${t} className="btn" onClick=${() => { setWin(null); setTool('place:' + t); }}>${FIXTURES[t].name}</button>`)}</div>
+      <div class="sch-add">${Object.keys(FIXTURES).map(t => html`<button type="button" key=${t} className="btn" onClick=${() => addFixture(t)}>${FIXTURES[t].name}</button>`)}</div>
     </${Sheet}>` : null}
     ${selF ? html`<${FixtureSheet} key=${selF.id} f=${selF} wall=${wallOf(s.rooms.find(r => r.id === selF.room), selF)} onClose=${closeWin}
       onSave=${patch => {

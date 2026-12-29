@@ -562,7 +562,7 @@ function fixtureClash(s, f) {
 }
 const BATH_W = [1700, 1600, 1500, 1400, 1200];
 // Место для прибора рядом с точкой: у ближайшей стены, где он помещается целиком, а если занято — вплотную к соседу.
-// Новая ванна берет наибольший размер, который встает. Ничего не подошло — место у ближайшей стены и clash
+// Новая ванна (без id или auto) берет наибольший размер, который встает. Ничего не подошло — место у ближайшей стены и clash
 function placeFixture(s, f, p) {
   const here = s.rooms.find(r => inRoom(r, p)), walls = (here ? [here] : s.rooms).reduce((a, r) => a.concat(wallsOf(r).map(w => Object.assign(w, { room: r.id, dd: wallDist(p, w) }))), []).sort((a, b) => a.dd - b.dd);
   const seat = (g, w, q, corner) => Object.assign({ room: w.room }, g.w ? { w: g.w } : null, seatOnWall(w, g, q, corner)), clash = (g, at) => fixtureClash(s, Object.assign({}, g, at));
@@ -577,10 +577,33 @@ function placeFixture(s, f, p) {
     }
     return null;
   };
-  const sizes = f.type === 'bath' && !f.id ? BATH_W.map(w => Object.assign({}, f, { w })) : [f];
+  const sizes = f.type === 'bath' && (!f.id || f.auto) ? BATH_W.map(w => Object.assign({}, f, { w })) : [f];
   for (const g of sizes) { const at = find(g); if (at) return at; }
   const at = seat(f, walls[0], p, true);
   return Object.assign(at, { clash: clash(f, at) });
+}
+// Куда поставить новый прибор: свободное место у стены целиком внутри видимой части плана (view), ближе к ее середине.
+// Лучше не поверх стояка, бойлера и труб; стояк — ближе к углу. Нет места — null
+function freePlace(s, type, view) {
+  const mid = { x: (view.x0 + view.x1) / 2, y: (view.y0 + view.y1) / 2 }, pipes = s.pipes.reduce((a, p) => a.concat(segsOf(p.pts)), []);
+  const hits = (b, x0, x1, y0, y1) => b.x0 < x1 - 1 && b.x1 > x0 + 1 && b.y0 < y1 - 1 && b.y1 > y0 + 1;
+  let best = null;
+  for (const w0 of type === 'bath' ? BATH_W : [0]) {
+    const f = w0 ? { type, w: w0 } : { type }, half = fixtureW(f) / 2;
+    s.rooms.forEach(room => wallsOf(room).filter(w => w.len >= half * 2).forEach(w => {
+      for (let q = w.lo + half; ; q = Math.min(q + 100, w.hi - half)) {
+        const at = Object.assign({ room: room.id, side: w.side }, w0 ? { w: w0 } : null, w.flat ? { x: q, y: w.at } : { x: w.at, y: q }), full = Object.assign({}, f, at), b = fixtureBox(full);
+        if (b.x0 >= view.x0 && b.x1 <= view.x1 && b.y0 >= view.y0 && b.y1 <= view.y1 && !fixtureClash(s, full)) {
+          const over = s.fixtures.filter(o => { const c = fixtureBox(o); return hits(b, c.x0, c.x1, c.y0, c.y1); }).length, cross = pipes.filter(([m, n]) => hits(b, Math.min(m.x, n.x) - 2, Math.max(m.x, n.x) + 2, Math.min(m.y, n.y) - 2, Math.max(m.y, n.y) + 2)).length;
+          const cost = over * 20000 + cross * 5000 + dist(mid, { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 }) + (type === 'riser' ? Math.min(q - half - w.lo, w.hi - half - q) * 10 : 0);
+          if (!best || cost < best.cost) best = { cost, at };
+        }
+        if (q >= w.hi - half) break;
+      }
+    }));
+    if (best) return best.at;
+  }
+  return null;
 }
 // Стена, у которой стоит прибор
 const wallOf = (room, f) => { const all = wallsOf(room), same = all.filter(w => w.side === f.side); return nearestWall(same.length ? same : all, f); };
@@ -940,7 +963,7 @@ return {
   BIRTHDAY, isBirthday,
   PIPE_KINDS, FIXTURES, SCHEME_RESERVE, ROOM_NAMES, emptyScheme, migrateScheme,
   wallsOf, wallOf, wallDist, inRoom, roomOk, roomsFit, boundsOf, isRect, addRoom, removeRoom, moveRoom, snapRoom, shiftWall, snapWallAt, resizeWall, notchWall,
-  placeFixture, seatOnWall, fixtureClash, fixtureBox, fixtureW, fixtureD, fixturePoint, fixtureOutlets, schemeOutlets, updateFixture,
+  placeFixture, freePlace, seatOnWall, fixtureClash, fixtureBox, fixtureW, fixtureD, fixturePoint, fixtureOutlets, schemeOutlets, updateFixture,
   segsOf, segLen, pipeLen, nearestOnSeg, snapPoint, routePipe, cleanPts, schemeTotals, metersWithReserve,
   WATER_MATS, schemeParts, applySchemeParts,
   normalizeItems, normalizeJob, backupJobs, mergeJobs, buildText,
