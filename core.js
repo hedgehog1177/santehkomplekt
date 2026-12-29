@@ -561,26 +561,34 @@ function fixtureClash(s, f) {
   return other ? { other } : null;
 }
 const BATH_W = [1700, 1600, 1500, 1400, 1200];
-// Место для прибора рядом с точкой: у ближайшей стены, где он помещается целиком, а если занято — вплотную к соседу.
-// Новая ванна (без id или auto) берет наибольший размер, который встает. Ничего не подошло — место у ближайшей стены и clash
-function placeFixture(s, f, p) {
-  const here = s.rooms.find(r => inRoom(r, p)), walls = (here ? [here] : s.rooms).reduce((a, r) => a.concat(wallsOf(r).map(w => Object.assign(w, { room: r.id, dd: wallDist(p, w) }))), []).sort((a, b) => a.dd - b.dd);
-  const seat = (g, w, q, corner) => Object.assign({ room: w.room }, g.w ? { w: g.w } : null, seatOnWall(w, g, q, corner)), clash = (g, at) => fixtureClash(s, Object.assign({}, g, at));
-  const find = g => {
-    for (const w of walls.filter(q => q.dd <= walls[0].dd + 500)) {
-      const at = seat(g, w, p, true), half = fixtureW(g) / 2, c = w.flat ? at.x : at.y;
-      if (!clash(g, at)) return at;
-      const beside = s.fixtures.filter(q => q.id !== g.id && q.room === w.room).map(fixtureBox).reduce((a, q) => a.concat(w.flat ? [q.x0 - half, q.x1 + half] : [q.y0 - half, q.y1 + half]), [])
-        .filter(v => Math.abs(v - c) <= 300 && v - half >= w.lo && v + half <= w.hi).sort((a, b) => Math.abs(a - c) - Math.abs(b - c))
-        .map(v => Object.assign({}, at, w.flat ? { x: v } : { y: v })).find(q => !clash(g, q));
-      if (beside) return beside;
-    }
-    return null;
+// Место для прибора рядом с точкой p. Касание: ближе всего к p сам прибор; from — прибор тянут, и p — где должна быть
+// его середина. Из мест, где он помещается, берется ближайшее, но не намного дальше желаемого: иначе он прыгал бы
+// через всю комнату. Тогда возвращается желаемое место и clash. Своей стены прибор держится чуть крепче
+// Новая ванна (без id или auto) берет наибольший размер, который встает
+function placeFixture(s, f, p, from) {
+  const here = s.rooms.find(r => inRoom(r, p)), rooms = here && !from ? [here] : s.rooms;
+  const look = g => {
+    const half = fixtureW(g) / 2;
+    let want = null, good = null;
+    rooms.forEach(room => wallsOf(room).forEach(w => {
+      const c = w.flat ? p.x : p.y, at = q => Object.assign({ room: room.id }, g.w ? { w: g.w } : null, seatOnWall(w, g, w.flat ? { x: q } : { y: q }, true));
+      // Лучшее место у стены — напротив точки или вплотную к тому, что мешает: к соседу или выступу
+      const edges = s.fixtures.filter(q => q.id !== g.id && q.room === room.id).map(fixtureBox).reduce((l, q) => l.concat(w.flat ? [q.x0, q.x1] : [q.y0, q.y1]), wallsOf(room).filter(q => q.flat !== w.flat).map(q => q.at));
+      const list = [at(c)].concat(edges.reduce((l, q) => l.concat(q - half, q + half), []).filter(q => q >= w.lo + half && q <= w.hi - half).map(q => Object.assign(at(c), w.flat ? { x: q } : { y: q })));
+      const own = from && from.room === room.id && from.side === w.side && (w.flat ? from.y : from.x) === w.at;
+      list.forEach(q => {
+        const full = Object.assign({}, g, q), b = fixtureBox(full), mid = { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
+        const cost = (from ? dist(p, mid) : dist(p, { x: clampTo(p.x, b.x0, b.x1), y: clampTo(p.y, b.y0, b.y1) }) + dist(p, mid) * .3 + wallDist(p, w) * .3) - (own ? 150 : 0);
+        if (!want || cost < want.cost) want = { cost, at: q, full };
+        if ((!good || cost < good.cost) && !fixtureClash(s, full)) good = { cost, at: q };
+      });
+    }));
+    return good && good.cost - want.cost <= (from ? 500 : 300) ? good.at : Object.assign({ clash: fixtureClash(s, want.full) }, want.at);
   };
   const sizes = f.type === 'bath' && (!f.id || f.auto) ? BATH_W.map(w => Object.assign({}, f, { w })) : [f];
-  for (const g of sizes) { const at = find(g); if (at) return at; }
-  const at = seat(f, walls[0], p, true);
-  return Object.assign(at, { clash: clash(f, at) });
+  let first = null;
+  for (const g of sizes) { const at = look(g); if (!at.clash) return at; first = first || at; }
+  return first;
 }
 // Куда поставить новый прибор: свободное место у стены целиком внутри видимой части плана (view), ближе к ее середине.
 // Лучше не поверх стояка, бойлера и труб; стояк — ближе к углу. Нет места — null

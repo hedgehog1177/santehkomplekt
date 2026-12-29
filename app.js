@@ -789,10 +789,13 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
   const [note, setNote] = useState(''); // почему прибор не встал: видно до следующего касания
   const [win, setWin] = useState(empty ? { type: 'room' } : null);
   const [undoN, setUndoN] = useState(0);
+  const refit = useRef(null);
   const touches = useRef(new Map()), press = useRef(null), pinch = useRef(null);
 
   useEffect(() => {
-    const fit = () => setSize({ w: box.current.clientWidth, h: box.current.clientHeight });
+    // Пока палец на экране, масштаб не меняется, даже если строка с метрами стала выше
+    const fit = () => { if (!touches.current.size) setSize({ w: box.current.clientWidth, h: box.current.clientHeight }); };
+    refit.current = fit;
     fit();
     const ro = new ResizeObserver(fit);
     ro.observe(box.current);
@@ -823,9 +826,9 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
   };
 
   // Масштаб считается по сохраненной схеме: пока стену или комнату тянут, план не прыгает
-  const M = 34, b = empty ? { x: 0, y: 0, w: 1700, h: 2400 } : boundsOf(s.rooms);
-  const fitK = Math.max(.005, Math.min((size.w - 2 * M) / b.w, (size.h - 2 * M) / b.h));
-  const { k, ox, oy } = view || { k: fitK, ox: (size.w - b.w * fitK) / 2 - b.x * fitK, oy: (size.h - b.h * fitK) / 2 - b.y * fitK };
+  const M = 34, MB = 48, b = empty ? { x: 0, y: 0, w: 1700, h: 2400 } : boundsOf(s.rooms);
+  const fitK = Math.max(.005, Math.min((size.w - 2 * M) / b.w, (size.h - M - MB) / b.h)); // снизу место под «Не подключено» и «Весь план»
+  const { k, ox, oy } = view || { k: fitK, ox: (size.w - b.w * fitK) / 2 - b.x * fitK, oy: M + (size.h - M - MB - b.h * fitK) / 2 - b.y * fitK };
   const X = x => ox + x * k, Y = y => oy + y * k;
   const zoomTo = (from, k2, at0, at1) => {
     const nk = Math.max(fitK * .8, Math.min(Math.max(fitK * 8, .6), k2));
@@ -913,9 +916,9 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
     pr.moved = true;
     const dx = p.x - pr.p.x, dy = p.y - pr.p.y;
     if (pr.f) {
-      // Тянем за то место, за которое взяли
-      const to = placeFixture(s, asNew(pr.f), { x: pr.f.x + dx, y: pr.f.y + dy }), near = placeFixture(s, asNew(pr.f), p);
-      const put = to.side === pr.f.side && to.room === near.room && near.side === to.side ? to : near;
+      // Середина прибора идет за пальцем; now — где он сейчас стоит
+      const b = fixtureBox(pr.f), now = live ? live.scheme.fixtures.find(f => f.id === pr.f.id) : pr.f;
+      const put = placeFixture(s, asNew(pr.f), { x: (b.x0 + b.x1) / 2 + dx, y: (b.y0 + b.y1) / 2 + dy }, now);
       // Сюда не встанет: место показывает красный контур, прибор ждет на последнем подходящем
       if (put.clash) { setLive(l => ({ scheme: l ? l.scheme : s, ghostF: Object.assign({}, pr.f, put), hint: clashText(pr.f, put.clash) })); return; }
       const next = updateFixture(s, pr.f.id, put);
@@ -933,6 +936,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
   };
   const onUp = e => {
     touches.current.delete(e.pointerId);
+    refit.current();
     if (pinch.current) { if (!touches.current.size) pinch.current = null; return; }
     const pr = press.current;
     press.current = null;
@@ -956,7 +960,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
     // Дошли до вывода или до другой трубы — труба готова
     if (c.on !== 'free') finish(next); else setDraw(next);
   };
-  const onCancel = e => { touches.current.delete(e.pointerId); if (!touches.current.size) pinch.current = null; cancelPress(); };
+  const onCancel = e => { touches.current.delete(e.pointerId); refit.current(); if (!touches.current.size) pinch.current = null; cancelPress(); };
   // Окно открывается по отрыву пальца. Без preventDefault телефон следом пришлет клик в то же место — уже по окну
   const noClick = e => { if (e.cancelable) e.preventDefault(); };
 
@@ -1017,11 +1021,11 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
 ` : null}
       </svg>
       ${view && !empty ? html`<button type="button" className="btn sch-fit" onClick=${() => setView(null)}>Весь план</button>` : null}
+      ${!empty && totals.missing.length ? html`<button type="button" className="sch-missing" onClick=${() => setWin({ type: 'totals' })}>Не подключено: ${totals.missing.length}</button>` : null}
     </div>
     ${empty ? null : html`<div class="sch-bottom">
       <div class="sch-sumrow"><button type="button" className="sch-sum" onClick=${() => setWin({ type: 'totals' })}>
         ${totals.rows.length ? totals.rows.map(r => html`<span key=${r.kind + r.size} class=${r.kind}>${r.size} <b>${fmtQty(metersWithReserve(r.mm))} м</b></span>`) : html`<span>Труб пока нет</span>`}
-        ${totals.missing.length ? html`<span class="miss">Не подключено: ${totals.missing.length}</span>` : null}
       </button><button type="button" className="btn sch-tolist" disabled=${!totals.rows.length && !job.items.some(i => i.sch)} onClick=${() => { if (draw) finish(); setWin({ type: 'parts' }); }}>В список</button></div>
       ${isPipe ? html`<div class="sch-row sizes">${PIPE_KINDS[tool].sizes.map(z => html`<button type="button" key=${z} className="size" aria-pressed=${sizes[tool] === z}
         onClick=${() => { setSizes(x => Object.assign({}, x, { [tool]: z })); if (draw) setDraw(Object.assign({}, draw, { size: z })); }}>${z}</button>`)}</div>` : null}

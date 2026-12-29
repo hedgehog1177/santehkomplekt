@@ -60,6 +60,24 @@ test('прибор: новая ванна берет размер по стен�
   assert.deepEqual(C.fixtureClash(C.resizeWall(C.updateFixture(s, 'b', { w: 1500 }), 'v', 0, 1400), Object.assign({}, s.fixtures[0], { w: 1500, x: 700 })), { wall: true });
 });
 
+test('прибор: тянут мимо занятого места — не прыгает через комнату и не дергается между стенами', () => {
+  // Запись с S22: стиралка у левой стены, палец ведут к ванне и вдоль нее
+  const s = kv45(), w = { id: 'w', type: 'washer', room: 'v', side: 'left', x: 0, y: 1000 };
+  s.fixtures.push(w);
+  let now = w;
+  for (let x = 300; x <= 900; x += 25) for (const y of [1000, 1200, 1300, 1380, 1250, 1100]) {
+    const at = C.placeFixture(s, w, { x, y }, now);
+    if (at.clash) continue;
+    assert.ok(at.side === 'left' && at.room === 'v', x + ',' + y + ' → ' + at.side + ' ' + at.x + ',' + at.y);
+    now = Object.assign({}, w, at);
+  }
+  assert.equal(C.placeFixture(s, w, { x: 1500, y: 1650 }, now).clash.other.id, 'b', 'на середине ванны — занято');
+  assert.equal(C.placeFixture(s, w, { x: 500, y: 2400 }, now).room, 't', 'в соседнюю комнату — можно');
+  // Касание в пустое место: ближайшая стена, а не дальний угол
+  const at = C.placeFixture(s, w, { x: 700, y: 1000 });
+  assert.deepEqual([at.room, at.side], ['v', 'left']);
+});
+
 test('прибор: новый сразу встает на свободное видимое место, не на трубы и не на другие приборы', () => {
   const s = kv45(), all = { x0: -10, y0: -10, x1: 2410, y1: 3510 };
   const put = (type, view) => { const at = C.freePlace(s, type, view || all); return at && Object.assign({ type }, at); };
