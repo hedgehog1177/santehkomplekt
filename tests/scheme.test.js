@@ -284,6 +284,23 @@ test('детали: металлопластик, переходы и то, че
   assert.deepEqual(C.schemeParts(t).extra.map(p => p.name + ' ' + p.size), ['Пресс-муфта 26×16', 'Пресс-тройник 26×26×26', 'Пресс-водорозетка 26×½"']);
 });
 
+test('детали: за каждый обход препятствия — два угла 45° диаметра этой трубы', () => {
+  const s = kv45(), was = list(C.schemeParts(s));
+  s.pipes[1].by = 2; s.pipes[5].by = 1;
+  const l = list(C.schemeParts(s));
+  assert.equal(l['ppr-45 Ø20'], 4);
+  assert.equal(l['s-45 Ø50'], was['s-45 Ø50'] + 2, 'к отводам канализации прибавилось');
+  delete l['ppr-45 Ø20']; l['s-45 Ø50'] -= 2;
+  assert.deepEqual(l, was, 'остальное не изменилось');
+  assert.equal(C.updateFixture(s, 'b', { x: 1500 }).pipes[1].by, 2, 'прибор двигают — обходы остаются');
+  s.mat = 'mp';
+  const r = C.schemeParts(s);
+  assert.deepEqual(r.extra.map(p => [p.name, p.size, p.qty]), [['Пресс-угол 45°', 'Ø20', 4]], 'в каталоге нет — подобрать самому');
+  assert.equal(list(r)['mp-90 Ø20'], 7);
+  s.mat = 'ppr'; s.pipes[1].size = 'Ø16';
+  assert.equal(list(C.schemeParts(s))['ppr-45 Ø20'], undefined, 'диаметра нет у материала — не считаем');
+});
+
 test('детали: повторный перенос меняет только свое количество', () => {
   const hand = [{ key: 'ppr-90|Ø20', pid: 'ppr-90', size: 'Ø20', name: 'Угол PPR 90°', unit: 'шт', group: 'ppr', qty: 3, note: 'запас', at: 1 }, { key: 'c-fum|19 мм × 15 м', pid: 'c-fum', size: '19 мм × 15 м', unit: 'шт', qty: 2, at: 1 }];
   const angle = l => l.find(i => i.key === 'ppr-90|Ø20'), parts = C.schemeParts(kv45()).parts;

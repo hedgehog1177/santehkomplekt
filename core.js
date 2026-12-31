@@ -875,7 +875,7 @@ const metersWithReserve = mm => Math.ceil(mm * (100 + SCHEME_RESERVE) / 10000 - 
 const mpDia = d => (d === 25 ? 26 : d);
 const WATER_MATS = {
   ppr: { name: 'Полипропилен', dias: [20, 25, 32],
-    pipe: (kind, d) => [kind === 'hot' ? 'pprfb' : 'ppr', 'Ø' + d], elbow: d => ['ppr-90', 'Ø' + d], red: (a, b) => ['ppr-red', a + '×' + b],
+    pipe: (kind, d) => [kind === 'hot' ? 'pprfb' : 'ppr', 'Ø' + d], elbow45: d => ['ppr-45', 'Ø' + d], elbow: d => ['ppr-90', 'Ø' + d], red: (a, b) => ['ppr-red', a + '×' + b],
     tee: (a, b) => (a === b ? ['ppr-tee', 'Ø' + a] : ['ppr-teer', a + '×' + b + '×' + a]) },
   mp: { name: 'Металлопластик', dias: [16, 20, 25],
     pipe: (kind, d) => ['mp', { 16: '16×2,0', 20: '20×2,0', 25: '26×3,0' }[d]], elbow: d => ['mp-90', 'Ø' + mpDia(d)], red: (a, b) => ['mp-cpl', mpDia(a) + '×' + mpDia(b)],
@@ -890,6 +890,8 @@ function schemeParts(s) {
     const part = PART_BY_ID[pid], to = part.sizes.includes(size) ? got : extra, key = keyOf(pid, size), old = to.get(key);
     if (old) old.qty += qty; else to.set(key, { pid, size, qty, name: part.name, unit: part.unit });
   };
+  // Детали, которой в каталоге нет совсем
+  const other = (name, size, qty) => { const key = name + '|' + size, old = extra.get(key); if (old) old.qty += qty; else extra.set(key, { pid: key, size, qty, name, unit: 'шт' }); };
   ['cold', 'hot', 'sewer'].forEach(kind => {
     const net = pipeNet(s, kind), sewer = kind === 'sewer', fits = d => sewer || mat.dias.includes(d);
     net.mm.forEach((mm, d) => { if (!fits(d)) bad.push({ kind, size: 'Ø' + d }); });
@@ -925,9 +927,16 @@ function schemeParts(s) {
       if (s.mat !== 'mp') net.edges.filter(e => fits(e.d)).forEach(e => { const n = Math.ceil(e.len / PPR_BAR) - 1; if (n > 0) put(['ppr-cpl', 'Ø' + e.d], n); });
     }
   });
+  // Обходы препятствий мастер отмечает на трубе сам (by): труба смещается двумя углами 45°
+  s.pipes.filter(p => p.by > 0).forEach(p => {
+    const d = diaOf(p.size), n = 2 * p.by;
+    if (p.kind === 'sewer') put(['s-45', p.size], n);
+    else if (mat.dias.includes(d)) mat.elbow45 ? put(mat.elbow45(d), n) : other('Пресс-угол 45°', 'Ø' + mpDia(d), n);
+  });
   meters.forEach((mm, key) => put(key.split('|'), metersWithReserve(mm)));
   const order = new Map(PARTS.map((q, i) => [q.id, i]));
-  const sorted = map => Array.from(map.values()).sort((a, b) => order.get(a.pid) - order.get(b.pid) || PART_BY_ID[a.pid].sizes.indexOf(a.size) - PART_BY_ID[b.pid].sizes.indexOf(b.size));
+  const place = q => (order.has(q.pid) ? order.get(q.pid) : PARTS.length), sizeAt = q => (PART_BY_ID[q.pid] ? PART_BY_ID[q.pid].sizes.indexOf(q.size) : 0);
+  const sorted = map => Array.from(map.values()).sort((a, b) => place(a) - place(b) || sizeAt(a) - sizeAt(b));
   return { parts: sorted(got), extra: sorted(extra), bad };
 }
 // Перенос в список. sch — сколько в позиции «от схемы»: при повторном переносе меняется только эта часть,

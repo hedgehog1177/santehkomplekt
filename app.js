@@ -583,6 +583,12 @@ function fixtureShapes(f) {
   const t = FIXTURES[f.type], kw = fixtureW(f) / t.w, kd = fixtureD(f) / t.d; // рисунок тянется вместе с размером
   return [['r', -t.w / 2, 0, t.w, t.d, 40]].concat(FIXTURE_ART[f.type]).map(q => [q[0], q[1] * kw, q[2] * kd, q[3] * kw, q[4] * kd, q[5]]);
 }
+// Отметки обходов: горбики на самом длинном участке трубы. Возвращает середины и направление
+function bypassMarks(p) {
+  if (!p.by) return [];
+  const g = segsOf(p.pts).slice().sort((a, b) => segLen(b) - segLen(a))[0];
+  return Array.from({ length: p.by }, (_, i) => { const t = (i + 1) / (p.by + 1); return { x: g[0].x + (g[1].x - g[0].x) * t, y: g[0].y + (g[1].y - g[0].y) * t, flat: g[0].y === g[1].y }; });
+}
 const clashText = (f, c) => (c.other ? 'Здесь уже стоит ' + FIXTURES[c.other.type].name.toLowerCase() : FIXTURES[f.type].name + ': здесь не помещается');
 // Матрица из координат прибора в координаты плана
 const fixtureMatrix = f => { const o = fixturePoint(f, 0, 0), u = fixturePoint(f, 1, 0), v = fixturePoint(f, 0, 1); return [u.x - o.x, u.y - o.y, v.x - o.x, v.y - o.y, o.x, o.y]; };
@@ -637,6 +643,11 @@ async function schemePicture(job, s) {
   });
   g.lineJoin = 'round';
   s.pipes.forEach(p => { line(p.pts); g.lineWidth = p.kind !== 'sewer' ? 8 : p.size === 'Ø110' ? 20 : 13; g.strokeStyle = color[p.kind]; g.stroke(); });
+  s.pipes.forEach(p => bypassMarks(p).forEach(m => {
+    const x = X(m.x), y = Y(m.y), r = 15;
+    g.lineCap = 'butt'; g.beginPath(); if (m.flat) { g.moveTo(x - r, y); g.lineTo(x + r, y); } else { g.moveTo(x, y - r); g.lineTo(x, y + r); } g.lineWidth = 22; g.strokeStyle = '#fafbfc'; g.stroke();
+    g.lineCap = 'round'; g.beginPath(); g.arc(x, y, r, m.flat ? Math.PI : -Math.PI / 2, m.flat ? 0 : Math.PI / 2); g.lineWidth = 8; g.strokeStyle = color[p.kind]; g.stroke();
+  }));
   schemeOutlets(s).forEach(o => { g.beginPath(); g.arc(X(o.x), Y(o.y), 10, 0, 7); g.fillStyle = '#ffffff'; g.fill(); g.lineWidth = 5; g.strokeStyle = color[o.kind]; g.stroke(); });
   s.rooms.forEach(r => { const c = roomCenter(r, s); text(r.name, X(c.x), Y(c.y), 34, { color: '#93a5b0', align: 'center', halo: '#fafbfc' }); });
   s.fixtures.forEach(f => { const c = namePoint(f); text(FIXTURES[f.type].name, X(c.x), Y(c.y), 26, { align: 'center', halo: '#eef2f4' }); });
@@ -1007,6 +1018,7 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
           ${v.fixtures.map(f => drawFixture(f))}
           <g class=${inRooms ? 'sch-faint' : ''}>
           ${v.pipes.map(p => html`<path key=${p.id} class=${'sch-p ' + p.kind + (p.size === 'Ø110' ? ' wide' : '') + (sel === p ? ' sel' : '') + (isPipe && tool !== p.kind ? ' dim' : '')} d=${path(p.pts)}/>`)}
+          ${v.pipes.map(p => bypassMarks(p).map((m, i) => html`<g key=${p.id + i} class=${'sch-by ' + p.kind + (isPipe && tool !== p.kind ? ' dim' : '')} transform=${`translate(${X(m.x)} ${Y(m.y)}) rotate(${m.flat ? 0 : 90})`}><path class="gap" d="M-7 0H7"/><path d="M-7 0A7 7 0 0 1 7 0"/></g>`))}
           ${schemeOutlets(v).map(o => html`<circle key=${o.f + o.kind} class=${'sch-o ' + o.kind + (joined(o) ? ' on' : '') + (isPipe && tool !== o.kind ? ' dim' : '')} cx=${X(o.x)} cy=${Y(o.y)} r=${isPipe && tool === o.kind ? 8 : 4.5}/>`)}
           </g>
           ${v.rooms.map(r => (v.rooms.length > 1 || inRooms ? place(roomCenter(r, v), 'sch-room-name', r.name, r.id) : null))}
@@ -1067,6 +1079,10 @@ function SchemeScreen({ job, onChange, onClose, onPicture, onParts }) {
       <p class="sub">По плану ${mText(pipeLen(sel.pts))}, без подъемов к выводам</p>
       <div class="sizes">${PIPE_KINDS[sel.kind].sizes.map(z => html`<button type="button" key=${z} className="size" aria-pressed=${sel.size === z}
         onClick=${() => { if (z !== sel.size) commit(Object.assign({}, s, { pipes: s.pipes.map(p => (p === sel ? Object.assign({}, p, { size: z }) : p)) })); }}>${z}</button>`)}</div>
+      <div class="field"><span class="lbl">Обходы препятствий</span>
+        <div class="sch-count">${[-1, 1].map(n => html`<button type="button" key=${n} className="btn" aria-label=${n < 0 ? 'Меньше обходов' : 'Больше обходов'} disabled=${(sel.by || 0) + n < 0 || (sel.by || 0) + n > 20}
+          onClick=${() => commit(Object.assign({}, s, { pipes: s.pipes.map(p => (p === sel ? Object.assign({}, p, { by: (p.by || 0) + n }) : p)) }))}>${n < 0 ? '−' : '+'}</button>`)}<b aria-live="polite">${sel.by || 0}</b></div>
+        <p class="sub">Лестница, старая труба, выступ. За каждый обход в список добавятся 2 угла по 45°.</p></div>
       <button type="button" className="btn danger" onClick=${() => { commit(Object.assign({}, s, { pipes: s.pipes.filter(p => p !== sel) })); setWin(null); }}>Убрать трубу</button>
     </${Sheet}>` : null}
     ${win && win.type === 'parts' ? html`<${PartsSheet} job=${job} scheme=${s} missing=${totals.missing} misfit=${misfitText} onClose=${closeWin}
