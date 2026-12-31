@@ -31,6 +31,7 @@ const CATALOG = [
     p('ppr-mi', 'Муфта PPR комбинированная НР', 'шт', ['20×½"', '25×¾"', '32×1"'], 'Наружная резьба', 'переход резьба наружная'),
     p('ppr-fe', 'Угол PPR комбинированный ВР', 'шт', ['20×½"', '25×½"', '25×¾"'], '', 'уголок резьба'),
     p('ppr-wall', 'Водорозетка PPR', 'шт', ['20×½" ВР', '20×½" НР'], 'Настенный угольник под смеситель; ВР — внутренняя резьба, НР — наружная', 'водоразетка угольник крепление'),
+    p('ppr-plank', 'Планка PPR под смеситель', 'шт', ['20×½" ВР', '20×½" НР'], 'Две водорозетки на одной планке; ВР — внутренняя резьба, НР — наружная', 'водорозетка водоразетка двойная сдвоенная комплект настенный'),
     p('ppr-bend', 'Обвод PPR', 'шт', ['Ø20', 'Ø25', 'Ø32'], '', 'скоба обходник'),
     p('ppr-cap', 'Заглушка PPR', 'шт', ['Ø20', 'Ø25', 'Ø32']),
     p('ppr-val', 'Кран шаровой PPR', 'шт', ['Ø20', 'Ø25', 'Ø32']),
@@ -43,6 +44,7 @@ const CATALOG = [
     p('mp-fi', 'Пресс-переход ВР', 'шт', ['16×½"', '20×½"', '20×¾"', '26×1"'], 'Внутренняя резьба'),
     p('mp-mi', 'Пресс-переход НР', 'шт', ['16×½"', '20×½"', '20×¾"', '26×1"'], 'Наружная резьба'),
     p('mp-wall', 'Пресс-водорозетка', 'шт', ['16×½"', '20×½"'], '', 'водоразетка угольник'),
+    p('mp-plank', 'Пресс-планка под смеситель', 'шт', ['16×½"', '20×½"'], 'Две водорозетки на одной планке', 'водорозетка водоразетка двойная сдвоенная комплект настенный'),
     p('euro', 'Евроконус для коллектора', 'шт', ['16×¾"', '20×¾"'], 'Для PE-X и металлопластика', 'фитинг коллекторный'),
   ]},
   { id: 'thread', name: 'Резьбовые фитинги', items: [
@@ -185,8 +187,9 @@ function sortedGroups(items) {
 
 /* ---------- Окно детали ---------- */
 // Какой размер открыть: заданный (правка из списка), первый уже добавленный или первый по каталогу
-function initialSize(part, items, lockedSize) {
+function initialSize(part, items, lockedSize, tapped) {
   if (lockedSize !== undefined) return lockedSize;
+  if (part.sizes.includes(tapped)) return tapped; // в каталоге нажали прямо на размер
   const inList = part.sizes.find(s => findItem(items, part.id, s));
   return inList !== undefined ? inList : part.sizes[0];
 }
@@ -441,6 +444,519 @@ function isBirthday(date) {
   return date.getMonth() + 1 === BIRTHDAY.month && date.getDate() === BIRTHDAY.day;
 }
 
+/* ---------- Схема разводки: комнаты, приборы у стен, трубы ---------- */
+// Все размеры — в мм, координаты общие для всех комнат. Хранится в объекте: job.scheme
+// off — на каком расстоянии от стены рисуется труба: линии идут рядом и не сливаются
+const PIPE_KINDS = {
+  cold: { name: 'Холодная', off: 50, sizes: ['Ø20', 'Ø16', 'Ø25', 'Ø32'] },
+  hot: { name: 'Горячая', off: 130, sizes: ['Ø20', 'Ø16', 'Ø25', 'Ø32'] },
+  sewer: { name: 'Канализация', off: 210, sizes: ['Ø50', 'Ø32', 'Ø110'] },
+};
+// w — ширина вдоль стены, d — глубина, c — где выводы относительно середины прибора.
+// out: вывод → [сдвиг от c, высота от пола]; у стояка высоты нет — труба выходит сразу
+// на уровне прокладки, а выводы стоят наискосок, чтобы трубы и вдоль одной, и вдоль другой стены не сливались
+const FIXTURES = {
+  riser: { name: 'Стояк', w: 300, d: 300, c: 0, out: { cold: [-100, null], hot: [-20, null], sewer: [60, null] } },
+  sink: { name: 'Раковина', w: 600, d: 450, c: 0, out: { hot: [-75, 550], cold: [75, 550], sewer: [0, 500] } },
+  bath: { name: 'Ванна', w: 1700, d: 700, c: -600, out: { hot: [-75, 750], cold: [75, 750], sewer: [0, 50] } },
+  shower: { name: 'Душ', w: 900, d: 900, c: 0, out: { hot: [-75, 1100], cold: [75, 1100], sewer: [0, 0] } },
+  toilet: { name: 'Унитаз', w: 400, d: 650, c: 0, out: { cold: [150, 200], sewer: [0, 180] } },
+  washer: { name: 'Стиралка', w: 600, d: 600, c: 0, out: { cold: [100, 750], sewer: [-100, 600] } },
+  kitchen: { name: 'Мойка', w: 800, d: 600, c: 0, out: { hot: [-75, 550], cold: [75, 550], sewer: [0, 500] } },
+  boiler: { name: 'Бойлер', w: 450, d: 450, c: 0, out: { hot: [-50, 1200], cold: [50, 1200] } },
+};
+const SCHEME_RESERVE = 10; // запас на трубу, %
+const ROOM_NAMES = ['Ванная', 'Туалет', 'Кухня', 'Коридор', 'Котельная', 'Комната'];
+const clampTo = (v, a, b) => Math.max(a, Math.min(b, v));
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const round10 = v => Math.round(v / 10) * 10;
+const rectPts = (x, y, w, h) => [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }];
+// gap — толщина перегородки: на таком расстоянии комнаты прилипают друг к другу
+const emptyScheme = () => ({ v: 2, run: { water: 100, sewer: 50 }, gap: 100, rooms: [], fixtures: [], pipes: [] });
+// Первая проба хранила одну прямоугольную комнату, а место прибора — номером стены
+function migrateScheme(s) {
+  if (!s || s.v === 2) return s || null;
+  const { w, h } = s.room, at = { top: p => ({ x: p, y: 0 }), bottom: p => ({ x: p, y: h }), left: p => ({ x: 0, y: p }), right: p => ({ x: w, y: p }) };
+  return Object.assign(emptyScheme(), { run: s.run, rooms: [{ id: 'r1', name: 'Комната', pts: rectPts(0, 0, w, h) }], pipes: s.pipes,
+    fixtures: s.fixtures.map(f => { const n = Object.assign({}, f, { room: 'r1' }, at[f.side](f.pos)); delete n.pos; return n; }) });
+}
+
+/* Комнаты. Контур — углы по часовой стрелке, все стены вдоль осей, поэтому сторона стены видна по ее направлению */
+function wallsOf(room) {
+  const pts = room.pts;
+  return pts.map((a, i) => {
+    const b = pts[(i + 1) % pts.length], flat = a.y === b.y;
+    return { i, a, b, flat, len: Math.abs(a.x - b.x) + Math.abs(a.y - b.y), side: flat ? (b.x > a.x ? 'top' : 'bottom') : (b.y > a.y ? 'right' : 'left'),
+      at: flat ? a.y : a.x, lo: flat ? Math.min(a.x, b.x) : Math.min(a.y, b.y), hi: flat ? Math.max(a.x, b.x) : Math.max(a.y, b.y) };
+  });
+}
+const nearestOnSeg = (p, [a, b]) => ({ x: clampTo(p.x, Math.min(a.x, b.x), Math.max(a.x, b.x)), y: clampTo(p.y, Math.min(a.y, b.y), Math.max(a.y, b.y)) });
+const wallDist = (p, w) => dist(p, nearestOnSeg(p, [w.a, w.b]));
+// Насколько точка внутри от стены (вглубь комнаты)
+const inward = (p, w) => ({ top: p.y - w.at, bottom: w.at - p.y, left: p.x - w.at, right: w.at - p.x })[w.side];
+function inRoom(room, p) {
+  const walls = wallsOf(room);
+  if (walls.some(w => wallDist(p, w) < 1)) return true;
+  return walls.filter(w => !w.flat && w.at > p.x && p.y >= w.lo && p.y < w.hi).length % 2 === 1;
+}
+// Убирает повторы и точки на прямой, в том числе «усы» — возврат по той же стене
+function cleanRoom(pts) {
+  let out = pts.slice(), i = 0;
+  while (out.length > 3 && i < out.length) {
+    const a = out[(i + out.length - 1) % out.length], p = out[i], b = out[(i + 1) % out.length];
+    if ((a.x === p.x && p.x === b.x) || (a.y === p.y && p.y === b.y) || (p.x === b.x && p.y === b.y)) { out.splice(i, 1); i = 0; } else i++;
+  }
+  return out;
+}
+// Контур без самопересечений и слишком коротких стен
+function roomOk(room) {
+  const w = wallsOf(room), n = w.length;
+  if (n < 4 || w.some(q => q.len < 50 || (q.a.x !== q.b.x && q.a.y !== q.b.y))) return false;
+  if (w.reduce((s, q) => s + q.a.x * q.b.y - q.b.x * q.a.y, 0) <= 0) return false;
+  const box = q => [Math.min(q.a.x, q.b.x), Math.max(q.a.x, q.b.x), Math.min(q.a.y, q.b.y), Math.max(q.a.y, q.b.y)];
+  return !w.some((p, i) => w.some((q, j) => {
+    if (j <= i + 1 || (i === 0 && j === n - 1)) return false;
+    const a = box(p), b = box(q);
+    return a[0] <= b[1] && b[0] <= a[1] && a[2] <= b[3] && b[2] <= a[3];
+  }));
+}
+function roomsOverlap(a, b) {
+  const cuts = k => Array.from(new Set(a.pts.concat(b.pts).map(p => p[k]))).sort((p, q) => p - q);
+  const xs = cuts('x'), ys = cuts('y');
+  return xs.slice(1).some((x, i) => ys.slice(1).some((y, j) => { const p = { x: (x + xs[i]) / 2, y: (y + ys[j]) / 2 }; return inRoom(a, p) && inRoom(b, p); }));
+}
+const roomsFit = rooms => rooms.every(roomOk) && !rooms.some((a, i) => rooms.slice(i + 1).some(b => roomsOverlap(a, b)));
+function boundsOf(rooms) {
+  const p = rooms.reduce((a, r) => a.concat(r.pts), []), xs = p.map(q => q.x), ys = p.map(q => q.y);
+  return { x: Math.min.apply(null, xs), y: Math.min.apply(null, ys), w: Math.max.apply(null, xs) - Math.min.apply(null, xs), h: Math.max.apply(null, ys) - Math.min.apply(null, ys) };
+}
+const isRect = room => room.pts.length === 4;
+
+/* Приборы: x, y — середина задней стороны на стене, side — у какой стены */
+// Ставит прибор на стену указанной стороны рядом с точкой, целиком между углами; corner — почти в углу встает в угол
+// Размер прибора: обычный для вида или поправленный мастером
+const fixtureW = f => f.w || FIXTURES[f.type].w;
+const fixtureD = f => f.d || FIXTURES[f.type].d;
+function seatOnWall(w, f, p, corner) {
+  const half = fixtureW(f) / 2, c = w.flat ? p.x : p.y;
+  let q = half * 2 >= w.len ? (w.lo + w.hi) / 2 : clampTo(round10(c), w.lo + half, w.hi - half);
+  if (corner && half * 2 < w.len) q = q - w.lo - half <= 100 ? w.lo + half : w.hi - half - q <= 100 ? w.hi - half : q;
+  return Object.assign({ side: w.side }, w.flat ? { x: q, y: w.at } : { x: w.at, y: q });
+}
+const nearestWall = (walls, p) => walls.slice().sort((a, b) => wallDist(p, a) - wallDist(p, b))[0];
+function fixtureBox(f) {
+  const a = fixturePoint(f, -fixtureW(f) / 2, 0), b = fixturePoint(f, fixtureW(f) / 2, fixtureD(f));
+  return { x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x), y0: Math.min(a.y, b.y), y1: Math.max(a.y, b.y) };
+}
+// Бойлер висит, стояк бывает за унитазом, раковина — над стиралкой: им можно стоять на одном месте
+const SHARED = ['riser', 'boiler'];
+const canShare = (a, b) => SHARED.includes(a) || SHARED.includes(b) || (a !== b && ['sink', 'washer'].includes(a) && ['sink', 'washer'].includes(b));
+// Что мешает прибору: null — стоит нормально, { wall } — не помещается в комнате, { other } — место занято
+function fixtureClash(s, f) {
+  const room = s.rooms.find(r => r.id === f.room), b = fixtureBox(f);
+  const cut = wallsOf(room).some(w => (w.flat ? w.at > b.y0 + 1 && w.at < b.y1 - 1 && w.lo < b.x1 - 1 && w.hi > b.x0 + 1 : w.at > b.x0 + 1 && w.at < b.x1 - 1 && w.lo < b.y1 - 1 && w.hi > b.y0 + 1));
+  if (cut || !inRoom(room, { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 })) return { wall: true };
+  const other = s.fixtures.find(q => {
+    if (q.id === f.id || q.room !== f.room || canShare(q.type, f.type)) return false;
+    const c = fixtureBox(q);
+    return b.x0 < c.x1 - 1 && b.x1 > c.x0 + 1 && b.y0 < c.y1 - 1 && b.y1 > c.y0 + 1;
+  });
+  return other ? { other } : null;
+}
+const BATH_W = [1700, 1600, 1500, 1400, 1200];
+// Место для прибора рядом с точкой p. Касание: ближе всего к p сам прибор; from — прибор тянут, и p — где должна быть
+// его середина. Из мест, где он помещается, берется ближайшее, но не намного дальше желаемого: иначе он прыгал бы
+// через всю комнату. Тогда возвращается желаемое место и clash. Своей стены прибор держится чуть крепче
+// Новая ванна (без id или auto) берет наибольший размер, который встает
+function placeFixture(s, f, p, from) {
+  const here = s.rooms.find(r => inRoom(r, p)), rooms = here && !from ? [here] : s.rooms;
+  const look = g => {
+    const half = fixtureW(g) / 2;
+    let want = null, good = null;
+    rooms.forEach(room => wallsOf(room).forEach(w => {
+      const c = w.flat ? p.x : p.y, at = q => Object.assign({ room: room.id }, g.w ? { w: g.w } : null, seatOnWall(w, g, w.flat ? { x: q } : { y: q }, true));
+      // Лучшее место у стены — напротив точки или вплотную к тому, что мешает: к соседу или выступу
+      const edges = s.fixtures.filter(q => q.id !== g.id && q.room === room.id).map(fixtureBox).reduce((l, q) => l.concat(w.flat ? [q.x0, q.x1] : [q.y0, q.y1]), wallsOf(room).filter(q => q.flat !== w.flat).map(q => q.at));
+      const list = [at(c)].concat(edges.reduce((l, q) => l.concat(q - half, q + half), []).filter(q => q >= w.lo + half && q <= w.hi - half).map(q => Object.assign(at(c), w.flat ? { x: q } : { y: q })));
+      const own = from && from.room === room.id && from.side === w.side && (w.flat ? from.y : from.x) === w.at;
+      list.forEach(q => {
+        const full = Object.assign({}, g, q), b = fixtureBox(full), mid = { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
+        const cost = (from ? dist(p, mid) : dist(p, { x: clampTo(p.x, b.x0, b.x1), y: clampTo(p.y, b.y0, b.y1) }) + dist(p, mid) * .3 + wallDist(p, w) * .3) - (own ? 60 : 0);
+        if (!want || cost < want.cost) want = { cost, at: q, full };
+        if ((!good || cost < good.cost) && !fixtureClash(s, full)) good = { cost, at: q };
+      });
+    }));
+    return good && good.cost - want.cost <= (from ? 500 : 300) ? good.at : Object.assign({ clash: fixtureClash(s, want.full) }, want.at);
+  };
+  const sizes = f.type === 'bath' && (!f.id || f.auto) ? BATH_W.map(w => Object.assign({}, f, { w })) : [f];
+  let first = null;
+  for (const g of sizes) { const at = look(g); if (!at.clash) return at; first = first || at; }
+  return first;
+}
+// Куда поставить новый прибор: свободное место у стены целиком внутри видимой части плана (view), ближе к ее середине.
+// Лучше не поверх стояка, бойлера и труб; стояк — ближе к углу. Нет места — null
+function freePlace(s, type, view) {
+  const mid = { x: (view.x0 + view.x1) / 2, y: (view.y0 + view.y1) / 2 }, pipes = s.pipes.reduce((a, p) => a.concat(segsOf(p.pts)), []);
+  const hits = (b, x0, x1, y0, y1) => b.x0 < x1 - 1 && b.x1 > x0 + 1 && b.y0 < y1 - 1 && b.y1 > y0 + 1;
+  let best = null;
+  for (const w0 of type === 'bath' ? BATH_W : [0]) {
+    const f = w0 ? { type, w: w0 } : { type }, half = fixtureW(f) / 2;
+    s.rooms.forEach(room => wallsOf(room).filter(w => w.len >= half * 2).forEach(w => {
+      for (let q = w.lo + half; ; q = Math.min(q + 100, w.hi - half)) {
+        const at = Object.assign({ room: room.id, side: w.side }, w0 ? { w: w0 } : null, w.flat ? { x: q, y: w.at } : { x: w.at, y: q }), full = Object.assign({}, f, at), b = fixtureBox(full);
+        if (b.x0 >= view.x0 && b.x1 <= view.x1 && b.y0 >= view.y0 && b.y1 <= view.y1 && !fixtureClash(s, full)) {
+          const over = s.fixtures.filter(o => { const c = fixtureBox(o); return hits(b, c.x0, c.x1, c.y0, c.y1); }).length, cross = pipes.filter(([m, n]) => hits(b, Math.min(m.x, n.x) - 2, Math.max(m.x, n.x) + 2, Math.min(m.y, n.y) - 2, Math.max(m.y, n.y) + 2)).length;
+          const cost = over * 20000 + cross * 5000 + dist(mid, { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 }) + (type === 'riser' ? Math.min(q - half - w.lo, w.hi - half - q) * 10 : 0);
+          if (!best || cost < best.cost) best = { cost, at };
+        }
+        if (q >= w.hi - half) break;
+      }
+    }));
+    if (best) return best.at;
+  }
+  return null;
+}
+// Стена, у которой стоит прибор
+const wallOf = (room, f) => { const all = wallsOf(room), same = all.filter(w => w.side === f.side); return nearestWall(same.length ? same : all, f); };
+// Точка прибора (u вдоль стены, v вглубь комнаты) → точка плана
+function fixturePoint(f, u, v) {
+  if (f.side === 'top') return { x: f.x + u, y: f.y + v };
+  if (f.side === 'bottom') return { x: f.x - u, y: f.y - v };
+  if (f.side === 'left') return { x: f.x + v, y: f.y - u };
+  return { x: f.x - v, y: f.y + u };
+}
+// Выводы прибора: { kind, x, y, h }. f.h — высоты, поправленные мастером, f.flip — слив с другой стороны
+function fixtureOutlets(f) {
+  // Слив ванны на том же расстоянии от края, какой бы длины она ни была
+  const t = FIXTURES[f.type], c0 = t.c && t.c + (t.w - fixtureW(f)) / 2, c = f.flip ? -c0 : c0;
+  return Object.keys(t.out).map(kind => {
+    const [shift, h] = t.out[kind], p = fixturePoint(f, c + shift, PIPE_KINDS[kind].off);
+    return { f: f.id, type: f.type, kind, x: p.x, y: p.y, h: h != null && f.h && f.h[kind] != null ? f.h[kind] : h };
+  });
+}
+const schemeOutlets = s => s.fixtures.reduce((a, f) => a.concat(fixtureOutlets(f)), []);
+
+/* Трубы: точки ломаной, отрезки только вдоль осей */
+const segsOf = pts => pts.slice(1).map((b, i) => [pts[i], b]);
+const segLen = ([a, b]) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+const pipeLen = pts => segsOf(pts).reduce((n, g) => n + segLen(g), 0);
+// Куда попал палец: вывод прибора, труба того же вида (врезка), линия вдоль стены или свободное место.
+// from — предыдущая точка трубы: рядом с ней по одной из осей линия выравнивается; tol — радиус прилипания
+function snapPoint(s, kind, p, from, tol) {
+  const same = q => from && dist(q, from) < 1;
+  const best = list => list.map(q => Object.assign(q, { dd: dist(p, q) })).filter(q => q.dd <= tol && !same(q)).sort((a, b) => a.dd - b.dd)[0];
+  const outlet = best(schemeOutlets(s).filter(o => o.kind === kind));
+  if (outlet) return { x: outlet.x, y: outlet.y, on: 'outlet' };
+  const pipe = best(s.pipes.filter(q => q.kind === kind).reduce((a, q) => a.concat(segsOf(q.pts)), []).map(g => {
+    const q = nearestOnSeg(p, g);
+    // Врезка ровно напротив предыдущей точки, если она почти напротив
+    if (from && g[0].y === g[1].y && Math.abs(from.x - q.x) <= tol) q.x = nearestOnSeg(from, g).x;
+    if (from && g[0].x === g[1].x && Math.abs(from.y - q.y) <= tol) q.y = nearestOnSeg(from, g).y;
+    return q;
+  }));
+  if (pipe) return { x: pipe.x, y: pipe.y, on: 'pipe' };
+  const off = PIPE_KINDS[kind].off, room = s.rooms.find(r => inRoom(r, p)), walls = room ? wallsOf(room) : [];
+  const axis = (v, across, prev, flat) => {
+    if (prev != null && Math.abs(v - prev) <= tol) return prev;
+    const w = walls.filter(q => q.flat === flat && across >= q.lo - off && across <= q.hi + off && inward(p, q) >= -1 && inward(p, q) <= off + tol)
+      .sort((a, b) => inward(p, a) - inward(p, b))[0];
+    return w ? w.at + (w.side === 'top' || w.side === 'left' ? off : -off) : Math.round(v / 50) * 50;
+  };
+  return { x: axis(p.x, p.y, from && from.x, false), y: axis(p.y, p.x, from && from.y, true), on: 'free' };
+}
+// Путь от a до b только вдоль осей. Не на одной линии — добавляется угол; из двух возможных берется тот,
+// при котором труба идет ближе к стенам и не выходит из комнат
+function routePipe(rooms, a, b) {
+  if (a.x === b.x || a.y === b.y) return [b];
+  const walls = rooms.map(wallsOf);
+  const cost = pts => segsOf(pts).reduce((n, g) => {
+    const flat = g[0].y === g[1].y, steps = Math.max(1, Math.round(segLen(g) / 100));
+    for (let i = 0; i < steps; i++) {
+      const t = (i + .5) / steps, p = { x: g[0].x + (g[1].x - g[0].x) * t, y: g[0].y + (g[1].y - g[0].y) * t }, r = rooms.findIndex(q => inRoom(q, p));
+      const near = r < 0 ? [] : walls[r].filter(w => w.flat === flat && (flat ? p.x : p.y) >= w.lo && (flat ? p.x : p.y) <= w.hi).map(w => Math.abs(w.at - (flat ? p.y : p.x)));
+      n += segLen(g) / steps * (near.length ? Math.min.apply(null, near) : 5000);
+    }
+    return n;
+  }, 0);
+  const c1 = { x: b.x, y: a.y }, c2 = { x: a.x, y: b.y };
+  return [cost([a, c1, b]) <= cost([a, c2, b]) ? c1 : c2, b];
+}
+// Убирает повторы и лишние точки на прямой
+function cleanPts(pts) {
+  const out = [];
+  pts.forEach(p => {
+    const n = out.length, a = out[n - 1], b = out[n - 2];
+    if (a && a.x === p.x && a.y === p.y) return;
+    if (b && ((a.x === b.x && p.x === a.x) || (a.y === b.y && p.y === a.y)) && pipeLen([b, a, p]) === pipeLen([b, p])) out.pop();
+    out.push({ x: p.x, y: p.y });
+  });
+  return out;
+}
+
+/* Правки, при которых трубы едут за приборами и стенами */
+// К каким выводам подключены концы каждой трубы
+const linksOf = s => { const outs = schemeOutlets(s), find = (p, kind) => outs.find(o => o.kind === kind && dist(o, p) < 1); return s.pipes.map(p => [find(p.pts[0], p.kind), find(p.pts[p.pts.length - 1], p.kind)]); };
+// Конец трубы — на новое место: соседний угол скользит по своей линии, остальная труба остается
+function moveEnd(rooms, pts, to) {
+  if (dist(pts[0], to) < 1) return pts;
+  const next = pts[1], after = pts[2];
+  if (after && (next.x === after.x || next.y === after.y)) return [to, next.y === after.y ? { x: to.x, y: next.y } : { x: next.x, y: to.y }].concat(pts.slice(2));
+  return [to].concat(routePipe(rooms, to, next), pts.slice(2));
+}
+// next — схема с новыми комнатами и приборами; move — куда сдвинуть точки труб (или null)
+function relink(s, next, move) {
+  const outs = schemeOutlets(next), links = linksOf(s);
+  const pipes = s.pipes.map((p, i) => {
+    let pts = move ? p.pts.map(move) : p.pts;
+    links[i].forEach((o, end) => {
+      const to = o && outs.find(q => q.f === o.f && q.kind === o.kind);
+      if (!to) return;
+      const at = { x: to.x, y: to.y };
+      pts = end ? moveEnd(next.rooms, pts.slice().reverse(), at).reverse() : moveEnd(next.rooms, pts, at);
+    });
+    // Сдвинулась только часть точек — косой участок заменяется углом
+    pts = pts.slice(1).reduce((a, q) => a.concat(routePipe(next.rooms, a[a.length - 1], q)), [pts[0]]);
+    return Object.assign({}, p, { pts: cleanPts(pts) });
+  }).filter(p => p.pts.length > 1);
+  return Object.assign({}, next, { pipes });
+}
+function updateFixture(s, id, patch) {
+  const next = Object.assign({}, s, { fixtures: s.fixtures.map(f => (f.id === id ? Object.assign({}, f, patch) : f)) });
+  return relink(s, next, null);
+}
+// Комната id получает контур pts; null — не помещается. move двигает точки труб и приборы этой комнаты
+function reshapeRoom(s, id, pts, move) {
+  const room = Object.assign({}, s.rooms.find(r => r.id === id), { pts: cleanRoom(pts) });
+  const rooms = s.rooms.map(r => (r.id === id ? room : r));
+  if (!roomsFit(rooms)) return null;
+  const fixtures = s.fixtures.map(f => {
+    if (f.room !== id) return f;
+    const q = Object.assign({}, f, move ? move(f) : null);
+    return Object.assign(q, seatOnWall(wallOf(room, q), q, q, false));
+  });
+  return relink(s, Object.assign({}, s, { rooms, fixtures }), move);
+}
+// Сдвиг стены (вправо и вниз — плюс). Все, что стоит у нее ближе 30 см, едет вместе с ней
+function shiftWall(s, id, i, delta) {
+  const room = s.rooms.find(r => r.id === id), w = wallsOf(room)[i], n = room.pts.length;
+  const add = p => Object.assign({}, p, w.flat ? { y: p.y + delta } : { x: p.x + delta });
+  return reshapeRoom(s, id, room.pts.map((p, j) => (j === i || j === (i + 1) % n ? add(p) : p)), p => {
+    const along = w.flat ? p.x : p.y;
+    return inRoom(room, p) && inward(p, w) <= 300 && along >= w.lo - 1 && along <= w.hi + 1 ? { x: add(p).x, y: add(p).y } : { x: p.x, y: p.y };
+  });
+}
+// Новая длина стены: двигается соседняя стена справа или снизу
+function resizeWall(s, id, i, len) {
+  const all = wallsOf(s.rooms.find(r => r.id === id)), w = all[i], n = all.length;
+  return shiftWall(s, id, w.side === 'top' || w.side === 'right' ? (i + 1) % n : (i + n - 1) % n, len - w.len);
+}
+// Труба, проведенная там, где теперь выступ (углы a и b), обходит его вдоль новых стен
+function aroundCut(rooms, p, a, b) {
+  const off = PIPE_KINDS[p.kind].off, x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+  const hits = (g, m) => Math.max(g[0].x, g[1].x) > x0 - m && Math.min(g[0].x, g[1].x) < x1 + m && Math.max(g[0].y, g[1].y) > y0 - m && Math.min(g[0].y, g[1].y) < y1 + m;
+  const within = q => q.x > x0 - off && q.x < x1 + off && q.y > y0 - off && q.y < y1 + off, end = p.pts[p.pts.length - 1];
+  if (!segsOf(p.pts).some(g => hits(g, 0)) || within(p.pts[0]) || within(end)) return p;
+  // Входит и выходит через границу «выступ плюс отступ трубы», между ними идет по этой границе: из двух сторон та, что внутри комнат
+  const edge = g => nearestOnSeg({ x: clampTo(g[0].x, x0 - off, x1 + off), y: clampTo(g[0].y, y0 - off, y1 + off) }, g);
+  const segs = segsOf(p.pts), i = segs.findIndex(g => hits(g, off)), j = segs.length - 1 - segs.slice().reverse().findIndex(g => hits(g, off));
+  const A = edge(segs[i]), B = edge([segs[j][1], segs[j][0]]), box = rectPts(x0 - off, y0 - off, x1 - x0 + 2 * off, y1 - y0 + 2 * off);
+  const at = q => box.findIndex((c, n) => dist(q, nearestOnSeg(q, [c, box[(n + 1) % 4]])) < 1), ia = at(A), ib = at(B);
+  const way = back => { const out = []; for (let n = ia; n !== ib; n = (n + (back ? 3 : 1)) % 4) out.push(box[back ? n : (n + 1) % 4]); return out; };
+  // На одной стороне обход вперед пуст; вырезан угол комнаты — подходит только одна сторона
+  const ok = [way(false), way(true)].filter(w => w.every(q => rooms.some(r => inRoom(r, q)))).sort((c, d) => pipeLen([A].concat(c, B)) - pipeLen([A].concat(d, B)))[0];
+  return ok ? Object.assign({}, p, { pts: cleanPts(p.pts.slice(0, i + 1).concat(A, ok, B, p.pts.slice(j + 1))) }) : p;
+}
+// Ниша (наружу) или выступ (в комнату): from — отступ от левого или верхнего конца стены
+function notchWall(s, id, i, from, width, depth, inside) {
+  const room = s.rooms.find(r => r.id === id), w = wallsOf(room)[i];
+  if (from < 0 || width <= 0 || depth <= 0 || from + width > w.len) return null;
+  const along = { x: Math.sign(w.b.x - w.a.x), y: Math.sign(w.b.y - w.a.y) }, deep = (inside ? 1 : -1) * depth;
+  const start = w.side === 'top' || w.side === 'right' ? from : w.len - from - width;
+  const p = (u, v) => ({ x: w.a.x + along.x * u - along.y * v, y: w.a.y + along.y * u + along.x * v });
+  const next = reshapeRoom(s, id, room.pts.slice(0, i + 1).concat([p(start, 0), p(start, deep), p(start + width, deep), p(start + width, 0)], room.pts.slice(i + 1)), null);
+  return next && inside ? Object.assign({}, next, { pipes: next.pipes.map(q => aroundCut(next.rooms, q, p(start, 0), p(start + width, deep))) }) : next;
+}
+function moveRoom(s, id, dx, dy) {
+  const room = s.rooms.find(r => r.id === id), to = p => ({ x: p.x + dx, y: p.y + dy });
+  return reshapeRoom(s, id, room.pts.map(to), p => (inRoom(room, p) ? to(p) : { x: p.x, y: p.y }));
+}
+// Новая комната встает справа от остальных через перегородку, дальше ее перетаскивают
+function addRoom(s, id, name, w, h) {
+  const b = s.rooms.length ? boundsOf(s.rooms) : null;
+  return Object.assign({}, s, { rooms: s.rooms.concat({ id, name, pts: b ? rectPts(b.x + b.w + s.gap, b.y, w, h) : rectPts(0, 0, w, h) }) });
+}
+const removeRoom = (s, id) => {
+  const room = s.rooms.find(r => r.id === id);
+  return Object.assign({}, s, { rooms: s.rooms.filter(r => r.id !== id), fixtures: s.fixtures.filter(f => f.room !== id), pipes: s.pipes.filter(p => !p.pts.every(q => inRoom(room, q))) });
+};
+// Прилипание стены к соседям: через перегородку от встречной стены или вровень с такой же. at — координата стены
+const FACING = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
+function snapWallAt(s, id, w, at, tol, own) {
+  const out = w.side === 'right' || w.side === 'bottom' ? -1 : 1;
+  const list = s.rooms.reduce((a, r) => a.concat(r.id === id && !own ? [] : wallsOf(r).filter(q => !(r.id === id && q.i === w.i))
+    .map(q => (q.side === w.side ? q.at : r.id !== id && q.side === FACING[w.side] ? q.at + out * s.gap : null))), [])
+    .filter(v => v != null && Math.abs(v - at) <= tol).sort((a, b) => Math.abs(a - at) - Math.abs(b - at));
+  return list.length ? list[0] : round10(at);
+}
+function snapRoom(s, id, dx, dy, tol) {
+  const walls = wallsOf(s.rooms.find(r => r.id === id));
+  const axis = (d, flat) => walls.filter(w => w.flat === flat).map(w => { const to = snapWallAt(s, id, w, w.at + d, tol, false) - w.at; return { to, off: Math.abs(to - d) + (to === round10(w.at + d) - w.at ? tol : 0) }; }).sort((a, b) => a.off - b.off)[0].to;
+  return { dx: axis(dx, false), dy: axis(dy, true) };
+}
+/* Сеть труб одного вида: узлы, где трубы встречаются, и прямые участки между ними. Там, где трубы лежат друг
+   на друге, идет одна, самая толстая: от нее дальше отходит тройник */
+const diaOf = size => +size.slice(1);
+function pipeNet(s, kind) {
+  const R = Math.round, segs = [], nodes = new Map(), missing = [], mm = new Map(), edges = [];
+  const node = p => { const k = R(p.x) + ',' + R(p.y); if (!nodes.has(k)) nodes.set(k, { x: R(p.x), y: R(p.y), outs: [] }); return nodes.get(k); };
+  const more = (d, n) => mm.set(d, (mm.get(d) || 0) + n);
+  s.pipes.filter(p => p.kind === kind).forEach(p => {
+    p.pts.forEach(node);
+    segsOf(p.pts).forEach(([a, b]) => {
+      const flat = R(a.y) === R(b.y), u = flat ? [a.x, b.x] : [a.y, b.y];
+      segs.push({ g: [a, b], flat, at: R(flat ? a.y : a.x), lo: R(Math.min(u[0], u[1])), hi: R(Math.max(u[0], u[1])), d: diaOf(p.size) });
+    });
+  });
+  schemeOutlets(s).filter(o => o.kind === kind).forEach(o => {
+    const near = segs.map(q => { const p = nearestOnSeg(o, q.g); return { p, dd: dist(o, p) }; }).filter(q => q.dd < 30).sort((a, b) => a.dd - b.dd)[0];
+    if (near) node(near.p).outs.push(o); else if (o.h != null) missing.push(o);
+  });
+  const max = list => list.reduce((a, q) => Math.max(a, q.d), 0);
+  nodes.forEach(n => {
+    const on = segs.filter(q => q.at === (q.flat ? n.y : n.x) && q.lo <= (q.flat ? n.x : n.y) && q.hi >= (q.flat ? n.x : n.y));
+    const way = (flat, plus) => max(on.filter(q => q.flat === flat && (plus ? q.hi > (flat ? n.x : n.y) : q.lo < (flat ? n.x : n.y))));
+    n.dir = { r: way(true, true), l: way(true, false), d: way(false, true), u: way(false, false) };
+    n.thin = on.reduce((a, q) => Math.min(a, q.d), Infinity);
+    n.pass = !n.outs.length && ((n.dir.r === n.dir.l && !n.dir.d && !n.dir.u) || (n.dir.d === n.dir.u && !n.dir.r && !n.dir.l));
+  });
+  const jogs = [];
+  Array.from(new Set(segs.map(q => (q.flat ? 'y' : 'x') + q.at))).forEach(key => {
+    const flat = key[0] === 'y', at = +key.slice(1), pos = n => (flat ? n.x : n.y), list = segs.filter(q => q.flat === flat && q.at === at);
+    const stops = Array.from(nodes.values()).filter(n => !n.pass && (flat ? n.y : n.x) === at).sort((a, b) => pos(a) - pos(b));
+    stops.slice(1).forEach((b, i) => {
+      const a = stops[i], len = pos(b) - pos(a), d = max(list.filter(q => q.lo < pos(b) && q.hi > pos(a)));
+      if (d) { more(d, len); edges.push({ d, len }); if (len < 30) jogs.push({ a, b, flat }); }
+    });
+  });
+  // Уступ меньше 3 см — не два поворота, а неточность чертежа: узлы по его концам считаются одним
+  const same = new Map(), top = n => { while (same.has(n)) n = same.get(n); return n; };
+  jogs.forEach(j => {
+    const a = top(j.a), b = top(j.b);
+    if (a === b) return;
+    const [back, on] = j.flat ? ['l', 'r'] : ['u', 'd'], big = k => Math.max(a.dir[k], b.dir[k]);
+    const dir = { r: big('r'), l: big('l'), d: big('d'), u: big('u') };
+    dir[back] = a.dir[back]; dir[on] = b.dir[on];
+    Object.assign(a, { dir, outs: a.outs.concat(b.outs), thin: Math.min(a.thin, b.thin) });
+    same.set(b, a); nodes.delete(b.x + ',' + b.y);
+  });
+  nodes.forEach(n => {
+    const { r, l, d, u } = n.dir;
+    n.legs = [r, l, d, u].filter(Boolean);
+    n.straight = n.legs.length === 2 && ((r && l) || (d && u)) > 0;
+    n.riser = n.outs.some(o => o.h == null);
+    // Подъем к выводу идет трубой того диаметра, которым к нему подвели
+    n.lifts = n.outs.filter(o => o.h != null).map(o => Math.abs(o.h - (kind === 'sewer' ? s.run.sewer : s.run.water)));
+    n.lifts.forEach(len => { more(n.thin, len); edges.push({ d: n.thin, len }); });
+  });
+  return { nodes: Array.from(nodes.values()), edges, mm, missing };
+}
+// Метраж по видам и диаметрам с подъемами к выводам и неподключенные выводы
+function schemeTotals(s) {
+  const nets = Object.keys(PIPE_KINDS).map(kind => ({ kind, net: pipeNet(s, kind) }));
+  return {
+    rows: nets.reduce((a, q) => a.concat(Array.from(q.net.mm.keys()).sort((x, y) => x - y).map(d => ({ kind: q.kind, size: 'Ø' + d, mm: Math.round(q.net.mm.get(d)) }))), []),
+    missing: nets.reduce((a, q) => a.concat(q.net.missing), []),
+  };
+}
+// Метры для покупки: с запасом, вверх до 0,1 м
+const metersWithReserve = mm => Math.ceil(mm * (100 + SCHEME_RESERVE) / 10000 - 1e-9) / 10;
+
+/* Детали по схеме: трубы и фитинги из каталога */
+const mpDia = d => (d === 25 ? 26 : d);
+const WATER_MATS = {
+  ppr: { name: 'Полипропилен', dias: [20, 25, 32],
+    pipe: (kind, d) => [kind === 'hot' ? 'pprfb' : 'ppr', 'Ø' + d], elbow45: d => ['ppr-45', 'Ø' + d], elbow: d => ['ppr-90', 'Ø' + d], red: (a, b) => ['ppr-red', a + '×' + b],
+    tee: (a, b) => (a === b ? ['ppr-tee', 'Ø' + a] : ['ppr-teer', a + '×' + b + '×' + a]) },
+  mp: { name: 'Металлопластик', dias: [16, 20, 25],
+    pipe: (kind, d) => ['mp', { 16: '16×2,0', 20: '20×2,0', 25: '26×3,0' }[d]], elbow: d => ['mp-90', 'Ø' + mpDia(d)], red: (a, b) => ['mp-cpl', mpDia(a) + '×' + mpDia(b)],
+    tee: (a, b) => ['mp-tee', [a, b, a].map(mpDia).join('×')] },
+};
+const SEWER_LENS = [2000, 1000, 500, 250];
+const PPR_BAR = 4000; // длина палки: на участке длиннее нужна муфта
+// Возвращает parts — позиции каталога { pid, size, qty }; extra — чего в каталоге нет; bad — диаметры, которых нет у материала
+function schemeParts(s) {
+  const mat = WATER_MATS[s.mat] || WATER_MATS.ppr, got = new Map(), extra = new Map(), bad = [], meters = new Map();
+  const put = ([pid, size], qty) => {
+    const part = PART_BY_ID[pid], to = part.sizes.includes(size) ? got : extra, key = keyOf(pid, size), old = to.get(key);
+    if (old) old.qty += qty; else to.set(key, { pid, size, qty, name: part.name, unit: part.unit });
+  };
+  // Детали, которой в каталоге нет совсем
+  const other = (name, size, qty) => { const key = name + '|' + size, old = extra.get(key); if (old) old.qty += qty; else extra.set(key, { pid: key, size, qty, name, unit: 'шт' }); };
+  ['cold', 'hot', 'sewer'].forEach(kind => {
+    const net = pipeNet(s, kind), sewer = kind === 'sewer', fits = d => sewer || mat.dias.includes(d);
+    net.mm.forEach((mm, d) => { if (!fits(d)) bad.push({ kind, size: 'Ø' + d }); });
+    // Переход с диаметра a на b; с Ø110 на Ø32 — через Ø50
+    const red = (a, b) => { if (a === b) return; if (!sewer) put(mat.red(a, b), 1); else if (a === 110 && b === 32) { red(110, 50); red(50, 32); } else put(['s-red', a + '×' + b], 1); };
+    // Тройник с отводом b на трубе a; в канализации лежачий — косой, с отводом 45°, к подъему — прямой
+    const tee = (a, b, up) => {
+      if (!sewer) { put(mat.tee(a, b), 1); return; }
+      const c = a === 110 && b === 32 ? 50 : b;
+      put([up ? 's-t87' : 's-t45', a + '×' + c], 1); red(c, b);
+      if (!up) put(['s-45', 'Ø' + b], 1);
+    };
+    const turn = (d, up) => { if (!sewer) put(mat.elbow(d), 1); else if (up) put(['s-87', 'Ø' + d], 1); else put(['s-45', 'Ø' + d], 2); };
+    net.nodes.filter(n => n.legs.concat(n.thin).every(fits)).forEach(n => {
+      const legs = n.legs.slice().sort((a, b) => b - a), big = legs[0];
+      // Стояк — еще один подход к узлу, той же трубой, что и самая толстая
+      if (n.riser) legs.unshift(big);
+      if (legs.length === 2 && !n.riser) { if (!n.straight) turn(legs[1], false); red(big, legs[1]); }
+      if (legs.length > 2) { legs.slice(2).forEach(b => tee(big, b, false)); red(big, legs[1]); }
+      n.lifts.forEach((len, i) => {
+        if (n.legs.length + i > 1) tee(big, n.thin, true); else if (len > 30) turn(n.thin, true);
+        if (sewer) return;
+        if (s.mat === 'mp') put(['mp-wall', mpDia(n.thin) + '×½"'], 1); else { red(n.thin, 20); put(['ppr-wall', '20×½" ВР'], 1); }
+      });
+    });
+    // Канализация — кусками: длина участка вверх до 250 мм, сначала самые длинные трубы; до 6 см закрывают раструбы фитингов
+    if (sewer) net.edges.forEach(e => {
+      let rest = Math.ceil((e.len - 60) / 250) * 250;
+      SEWER_LENS.filter(l => PART_BY_ID['s-pipe'].sizes.includes('Ø' + e.d + '×' + l)).forEach(l => { const n = Math.floor(rest / l); if (n > 0) { put(['s-pipe', 'Ø' + e.d + '×' + l], n); rest -= n * l; } });
+    });
+    else {
+      net.mm.forEach((mm, d) => { if (fits(d)) { const key = mat.pipe(kind, d).join('|'); meters.set(key, (meters.get(key) || 0) + mm); } });
+      if (s.mat !== 'mp') net.edges.filter(e => fits(e.d)).forEach(e => { const n = Math.ceil(e.len / PPR_BAR) - 1; if (n > 0) put(['ppr-cpl', 'Ø' + e.d], n); });
+    }
+  });
+  // Обходы препятствий мастер отмечает на трубе сам (by): труба смещается двумя углами 45°
+  s.pipes.filter(p => p.by > 0).forEach(p => {
+    const d = diaOf(p.size), n = 2 * p.by;
+    if (p.kind === 'sewer') put(['s-45', p.size], n);
+    else if (mat.dias.includes(d)) mat.elbow45 ? put(mat.elbow45(d), n) : other('Пресс-угол 45°', 'Ø' + mpDia(d), n);
+  });
+  meters.forEach((mm, key) => put(key.split('|'), metersWithReserve(mm)));
+  const order = new Map(PARTS.map((q, i) => [q.id, i]));
+  const place = q => (order.has(q.pid) ? order.get(q.pid) : PARTS.length), sizeAt = q => (PART_BY_ID[q.pid] ? PART_BY_ID[q.pid].sizes.indexOf(q.size) : 0);
+  const sorted = map => Array.from(map.values()).sort((a, b) => place(a) - place(b) || sizeAt(a) - sizeAt(b));
+  return { parts: sorted(got), extra: sorted(extra), bad };
+}
+// Перенос в список. sch — сколько в позиции «от схемы»: при повторном переносе меняется только эта часть,
+// добавленное руками остается, лишнее от прошлой схемы убирается
+function applySchemeParts(items, parts, now) {
+  const want = new Map(parts.map(p => [keyOf(p.pid, p.size), p])), out = [];
+  items.forEach(i => {
+    const p = want.get(i.key), n = p ? p.qty : 0;
+    want.delete(i.key);
+    if (!p && !i.sch) { out.push(i); return; }
+    const qty = parseQty(Math.max(0, i.qty + n - (i.sch || 0)), i.unit);
+    if (!(qty > 0)) return;
+    const next = Object.assign({}, i, { qty });
+    if (p) next.sch = n; else delete next.sch;
+    out.push(next);
+  });
+  want.forEach((p, key) => { const part = PART_BY_ID[p.pid]; out.push({ key, pid: p.pid, name: part.name, size: p.size, unit: part.unit, group: part.group, qty: p.qty, note: '', at: now, sch: p.qty }); });
+  return out;
+}
+
 /* ---------- Текст для мессенджера ---------- */
 function buildText(job, date) {
   const lines = ['Объект: ' + job.name];
@@ -465,6 +981,11 @@ return {
   PIN_LEN, PIN_LOCK_AFTER, PIN_MAX_TRIES, PIN_PAUSE, isPin, pinLockedOnStart, pinLockedOnReturn, pinFail, pinWait,
   hashPin, makePinRecord, checkPin,
   BIRTHDAY, isBirthday,
+  PIPE_KINDS, FIXTURES, SCHEME_RESERVE, ROOM_NAMES, emptyScheme, migrateScheme,
+  wallsOf, wallOf, wallDist, inRoom, roomOk, roomsFit, boundsOf, isRect, addRoom, removeRoom, moveRoom, snapRoom, shiftWall, snapWallAt, resizeWall, notchWall,
+  placeFixture, freePlace, seatOnWall, fixtureClash, fixtureBox, fixtureW, fixtureD, fixturePoint, fixtureOutlets, schemeOutlets, updateFixture,
+  segsOf, segLen, pipeLen, nearestOnSeg, snapPoint, routePipe, cleanPts, schemeTotals, metersWithReserve,
+  WATER_MATS, schemeParts, applySchemeParts,
   normalizeItems, normalizeJob, backupJobs, mergeJobs, buildText,
 };
 });

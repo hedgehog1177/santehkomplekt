@@ -14,7 +14,7 @@
  *   Platform.canShareText              есть ли системное меню «Поделиться»
  *   Platform.shareText(title, text)    'shared' | 'cancelled' | 'unsupported'
  *   Platform.saveFile(blob, name, title) 'shared' | 'saved' | 'cancelled'
- *   Platform.setBackHandler(fn|null)   пока задан fn, кнопка «Назад» вызывает его
+ *   Platform.setBackHandler(fn|null, level)  пока задан fn, кнопка «Назад» вызывает его; level 1 — окно поверх экрана уровня 0
  *   Platform.onInstallChange(cb)       cb(можно ли установить), возвращает отписку
  *   Platform.install()                 показывает системное окно установки
  *   Platform.wasUpdated()              true один раз после автоматического обновления
@@ -82,8 +82,7 @@
   function makeWeb() {
     const installable = signal(false);
     let installEvt = null;
-    let backFn = null;
-    let trapped = false;
+    let backFns = []; // обработчики «Назад» по уровням, у каждого своя запись в истории
     let ignorePop = false;
     let updatePending = false;
 
@@ -110,33 +109,34 @@
         navigator.serviceWorker.addEventListener('controllerchange', () => {
           if (!hadController || updatePending) return;
           updatePending = true;
-          if (!backFn) reloadForUpdate();
+          if (!backFns.length) reloadForUpdate();
         });
       });
     }
 
     // Кнопка «Назад» на Android в PWA — это шаг назад по истории.
     // Пока открыто окно, держим в истории лишнюю запись и перехватываем её.
+    // После перезагрузки с открытым окном его отметка остается, а окна уже нет
+    if (history.state && history.state.santehBack) history.replaceState(null, '');
     window.addEventListener('popstate', () => {
       if (ignorePop) { ignorePop = false; return; }
-      if (!trapped) return;
-      trapped = false;
-      const fn = backFn;
-      backFn = null;
-      if (fn) fn();
+      // Записи без касания между ними Chrome проскакивает — закрываем все уровни выше того, где оказались
+      const depth = (history.state && history.state.santehBack) || 0;
+      while (backFns.length > depth) backFns.pop()();
     });
-    function setBackHandler(fn) {
-      backFn = fn || null;
-      if (fn && !trapped) {
-        history.pushState({ santehBack: true }, '');
-        trapped = true;
-      } else if (!fn && trapped) {
-        trapped = false;
+    function setBackHandler(fn, level = 0) {
+      if (fn && backFns.length > level) backFns[level] = fn;
+      else if (fn) {
+        backFns.push(fn);
+        history.pushState({ santehBack: backFns.length }, '');
+      } else if (backFns.length > level) {
+        const n = backFns.length - level;
+        backFns.length = level;
         ignorePop = true;
-        history.back();
+        history.go(-n);
       }
       // Окно закрыли, а обновление ждало — теперь можно перезагрузиться
-      if (!fn && updatePending) setTimeout(reloadForUpdate, 100);
+      if (!backFns.length && updatePending) setTimeout(reloadForUpdate, 100);
     }
 
     function download(blob, filename) {
@@ -196,10 +196,10 @@
     const Clipboard = plugin('Clipboard');
     const isCancel = e => /cancel/i.test(String((e && (e.message || e.errorMessage)) || e));
 
-    let backFn = null;
+    let backFns = [];
     if (App) {
       App.addListener('backButton', () => {
-        if (backFn) { const fn = backFn; backFn = null; fn(); return; }
+        if (backFns.length) { backFns.pop()(); return; }
         if (App.minimizeApp) App.minimizeApp(); else App.exitApp();
       });
     }
@@ -236,7 +236,7 @@
         try { await Share.share({ title, files: [uri], dialogTitle: title }); return 'shared'; }
         catch (e) { if (isCancel(e)) return 'cancelled'; throw e; }
       },
-      setBackHandler(fn) { backFn = fn || null; },
+      setBackHandler(fn, level = 0) { backFns.length = Math.min(backFns.length, level); if (fn) backFns.push(fn); },
       onInstallChange: off,   // приложение уже установлено
       install() {},
       wasUpdated: () => false, // обновление — новой версией APK

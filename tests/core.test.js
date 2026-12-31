@@ -57,6 +57,9 @@ test('окно детали: какой размер открывается (QTY
     'из нескольких добавленных — первый по каталогу');
   assert.equal(C.initialSize(muff, [item('ppr-cpl', 'Ø25', 1)], 'Ø40'), 'Ø40', 'правка из списка открывает свой размер');
   assert.equal(C.initialSize(part('c-foam'), [], undefined), '', 'деталь без размеров');
+  assert.equal(C.initialSize(muff, [item('ppr-cpl', 'Ø25', 1)], undefined, 'Ø32'), 'Ø32', 'нажали на размер в каталоге — открыт он, даже если в списке другой');
+  assert.equal(C.initialSize(muff, [], 'Ø40', 'Ø32'), 'Ø40', 'правка из списка важнее');
+  assert.equal(C.initialSize(muff, [], undefined, 'Ø99'), 'Ø20', 'чужой размер не принимается');
   assert.equal(C.initialSize(muff, [item('ppr', 'Ø32', 2)], undefined), 'Ø20', 'чужая деталь того же размера не влияет');
 });
 
