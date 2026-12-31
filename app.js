@@ -645,7 +645,7 @@ async function schemePicture(job, s) {
   s.pipes.forEach(p => { line(p.pts); g.lineWidth = p.kind !== 'sewer' ? 8 : p.size === 'Ø110' ? 20 : 13; g.strokeStyle = color[p.kind]; g.stroke(); });
   s.pipes.forEach(p => bypassMarks(p).forEach(m => {
     const x = X(m.x), y = Y(m.y), r = 15;
-    g.lineCap = 'butt'; g.beginPath(); if (m.flat) { g.moveTo(x - r, y); g.lineTo(x + r, y); } else { g.moveTo(x, y - r); g.lineTo(x, y + r); } g.lineWidth = 22; g.strokeStyle = '#fafbfc'; g.stroke();
+    g.lineCap = 'butt'; g.beginPath(); if (m.flat) { g.moveTo(x - r, y); g.lineTo(x + r, y); } else { g.moveTo(x, y - r); g.lineTo(x, y + r); } g.lineWidth = p.kind === 'sewer' ? 22 : 10; g.strokeStyle = '#fafbfc'; g.stroke();
     g.lineCap = 'round'; g.beginPath(); g.arc(x, y, r, m.flat ? Math.PI : -Math.PI / 2, m.flat ? 0 : Math.PI / 2); g.lineWidth = 8; g.strokeStyle = color[p.kind]; g.stroke();
   }));
   schemeOutlets(s).forEach(o => { g.beginPath(); g.arc(X(o.x), Y(o.y), 10, 0, 7); g.fillStyle = '#ffffff'; g.fill(); g.lineWidth = 5; g.strokeStyle = color[o.kind]; g.stroke(); });
