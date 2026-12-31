@@ -80,6 +80,9 @@ button { cursor: pointer; }
 .mark { font-family: var(--font-mark); font-size: 13px; line-height: 20px; padding: 1px 7px; border-radius: 5px; background: var(--surface-2); border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 /* Дроби дюйма: шрифт интерфейса, крупнее, без изменения высоты строки */
 .frac { font-family: var(--font-ui); font-size: 1.3em; font-weight: 600; line-height: 0; vertical-align: -0.04em; margin-inline: 0.03em; }
+/* Метка мелкая: зона касания шире самой метки */
+.row .mark { position: relative; } .row .mark::after { content: ""; position: absolute; inset: -4px -3px -9px; }
+.row .mark:active { background: var(--water-soft); border-color: var(--water); color: var(--water); }
 .mark.on { background: var(--brass-soft); border-color: transparent; color: var(--brass); }
 .badge { flex: none; font-family: var(--font-mark); font-size: 13px; font-weight: 600; color: var(--brass); background: var(--brass-soft); border-radius: 999px; padding: 3px 10px; white-space: nowrap; }
 .plus { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: var(--water); background: var(--water-soft); font-size: 20px; line-height: 1; }

@@ -104,9 +104,9 @@ function QtyInput({ value, onChange, unit }) {
 }
 
 /* ---------- Окно выбора количества ---------- */
-function QtySheet({ part, job, lockedSize, onClose, onSave, readOnly }) {
+function QtySheet({ part, job, lockedSize, tapped, onClose, onSave, readOnly }) {
   const sizes = lockedSize !== undefined ? [lockedSize] : part.sizes;
-  const [start] = useState(() => { const s = initialSize(part, job.items, lockedSize); return { size: s, form: formFor(job.items, part.id, s) }; });
+  const [start] = useState(() => { const s = initialSize(part, job.items, lockedSize, tapped); return { size: s, form: formFor(job.items, part.id, s) }; });
   const [size, setSize] = useState(start.size);
   const [qty, setQty] = useState(start.form.qty);
   const [note, setNote] = useState(start.form.note);
@@ -468,10 +468,10 @@ function EditWorkSheet({ work, initialName, onClose, onSave, onDelete }) {
 function CatalogView({ job, query, onPick, onOwn }) {
   const rowFor = part => {
     const r = rowState(part, job.items);
-    return html`<button type="button" key=${part.id} className="row" onClick=${() => onPick(part)}>
+    return html`<button type="button" key=${part.id} className="row" onClick=${e => { const m = e.target.closest('.mark'); onPick(part, m ? m.dataset.size : undefined); }}>
       <span class="body">
         <span class="name">${part.name}</span>
-        ${part.sizes[0] ? html`<span class="marks">${part.sizes.map(s => html`<span key=${s} className=${'mark' + (r.onSizes.has(s) ? ' on' : '')}>${sizeView(s)}</span>`)}</span>` : (part.spec ? html`<span class="spec">${part.spec}</span>` : null)}
+        ${part.sizes[0] ? html`<span class="marks">${part.sizes.map(s => html`<span key=${s} data-size=${s} className=${'mark' + (r.onSizes.has(s) ? ' on' : '')}>${sizeView(s)}</span>`)}</span>` : (part.spec ? html`<span class="spec">${part.spec}</span>` : null)}
       </span>
       ${r.badge ? html`<span class="badge">${r.badge}</span>` : html`<span class="plus" aria-hidden="true">+</span>`}
     </button>`;
@@ -1554,7 +1554,7 @@ function App() {
       <a className="btn" href="help.html">Как пользоваться приложением</a>
     </div>`;
   else if (tab === 'catalog') content = html`<${CatalogView} job=${job} query=${query}
-      onPick=${part => setSheet({ type: 'qty', part })} onOwn=${name => setSheet({ type: 'own', name })} />`;
+      onPick=${(part, tapped) => setSheet({ type: 'qty', part, tapped })} onOwn=${name => setSheet({ type: 'own', name })} />`;
   else if (tab === 'works') content = html`<${WorksView} list=${workList} job=${job} query=${workQuery} onQuery=${setWorkQuery}
       onPick=${work => setSheet({ type: 'work', work })} onNew=${name => setSheet({ type: 'editWork', work: null, name })} onSharePrice=${sharePriceList} />`;
   else content = html`<${ListView} job=${job} readOnly=${false} canExcel=${true}
@@ -1623,7 +1623,7 @@ function App() {
       onPicture=${blob => offerFile(blob, safeName('Схема - ' + job.name) + '.png', 'Схема разводки', 'Схема сохранена в «Загрузки»')} />` : null}
     ${bday ? html`<${Birthday} onDone=${() => setBday(false)} />` : null}
 
-    ${sheet && sheet.type === 'qty' && job ? html`<${QtySheet} key=${sheet.part.id + (sheet.size || '')} part=${sheet.part} job=${job} lockedSize=${sheet.size} readOnly=${false}
+    ${sheet && sheet.type === 'qty' && job ? html`<${QtySheet} key=${sheet.part.id + (sheet.size || '')} part=${sheet.part} job=${job} lockedSize=${sheet.size} tapped=${sheet.tapped} readOnly=${false}
       onClose=${() => setSheet(null)}
       onSave=${(entry, qty, note) => { setItem(entry, qty, note); setSheet(null);
         say(qty > 0 ? fullName(entry) + ' — ' + qtyUnit(qty, entry.unit) : 'Убрано из списка'); }} />` : null}
